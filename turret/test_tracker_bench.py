@@ -8,14 +8,12 @@ from tracker_bench.bench import Bench, TrackerExchange, settings_for
 
 
 class BenchChecks(unittest.TestCase):
-    def test_only_an_isolated_we_cycle_allows_start(self):
-        settings = {"mode": "cycle", "transport": "tcp", "host": "127.0.0.1", "port": 5050,
-                    "condition": "WE_FT"}
+    def test_only_an_isolated_we_command_allows_start(self):
+        bench = Bench()
         with self.assertRaisesRegex(ValueError, "isolated"):
-            settings_for(settings)
+            bench.send_command({"command": "START", "condition": "WE_FT"})
         with self.assertRaisesRegex(ValueError, "WE condition"):
-            settings_for(dict(settings, condition="NE_FT", outputsIsolated=True))
-        self.assertEqual(settings_for(dict(settings, mode="probe"))["mode"], "probe")
+            bench.send_command({"command": "START", "condition": "NE_FT", "outputsIsolated": True})
 
     def test_only_a_matching_ack_verifies_the_command(self):
         exchange = TrackerExchange(None, None, None)
@@ -28,48 +26,49 @@ class BenchChecks(unittest.TestCase):
                              "cmd": "HELLO", "state": "IDLE"}.items():
             self.assertIsNone(exchange.match_reply("START", dict(valid, **{field: wrong})))
 
-    def test_tcp_probe_lifecycle_and_early_stop(self):
-        for mode, cancel in (("probe", False), ("cycle", False), ("cycle", True)):
-            with self.subTest(mode=mode, cancel=cancel), socket.create_server(("127.0.0.1", 0)) as listener:
-                bench = Bench()
-                port = listener.getsockname()[1]
-                listener.settimeout(3)
-                receiver_errors = []
+    def test_tcp_sends_only_the_requested_command_and_keeps_the_epoch(self):
+        with socket.create_server(("127.0.0.1", 0)) as listener:
+            listener.settimeout(3)
+            bench = Bench()
+            now = [0.0]
 
-                def receive():
-                    try:
-                        client, _ = listener.accept()
-                        with client:
-                            handle_client(client, TrackerReceiver(lambda _: None), lambda _: None)
-                    except OSError as error:
-                        receiver_errors.append(error)
+            def receive():
+                client, _ = listener.accept()
+                with client:
+                    handle_client(client, TrackerReceiver(lambda _: None, now=lambda: now[0]), lambda _: None)
 
-                worker = threading.Thread(target=receive, daemon=True)
-                worker.start()
-                bench.start(settings_for({"mode": mode, "transport": "tcp", "host": "127.0.0.1", "port": port,
-                                          "condition": "WE_MT", "outputsIsolated": True}))
-                if cancel:
-                    deadline = time.monotonic() + 2
-                    while time.monotonic() < deadline:
-                        if any(event["label"] == "Verified ACK" and event["frame"]["cmd"] == "START"
-                               for event in bench.status()["events"]):
-                            bench.stop()
-                            break
-                        time.sleep(.01)
-                bench.worker.join(timeout=4)
-                worker.join(timeout=4)
-                self.assertFalse(bench.worker.is_alive())
-                self.assertFalse(worker.is_alive())
-                self.assertEqual(receiver_errors, [])
-                result = bench.status()
-                self.assertEqual(result["phase"], "stopped" if cancel else "passed", result["message"])
-                commands = [event["frame"]["cmd"] for event in result["events"] if event["label"] == "Verified ACK"]
-                if mode == "probe":
-                    self.assertEqual(commands, ["HELLO"])
-                elif cancel:
-                    self.assertEqual(commands, ["HELLO", "START", "STOP"])
-                else:
-                    self.assertEqual(commands, ["HELLO", "START", "HEARTBEAT", "HEARTBEAT", "HEARTBEAT", "STOP"])
+            worker = threading.Thread(target=receive, daemon=True)
+            worker.start()
+            bench.connect(settings_for({"transport": "tcp", "host": "127.0.0.1", "port": listener.getsockname()[1]}))
+            try:
+                self.assertEqual(bench.status()["events"], [])
+                expected = []
+                for command, state in (("HELLO", "granted"), ("START", "active"),
+                                       ("HEARTBEAT", "active"), ("STOP", "idle")):
+                    bench.send_command({"command": command, "condition": "WE_MT", "outputsIsolated": True})
+                    result = bench.status()
+                    self.assertEqual(result["phase"], "passed", result["message"])
+                    self.assertEqual(result["session"], state)
+                    expected.append(command)
+                    sent = [event["frame"] for event in result["events"] if event["direction"] == "TX"]
+                    self.assertEqual([frame["type"] for frame in sent], expected)
+                    self.assertEqual(len({frame["run"] for frame in sent}), 1)
+                    if command == "START":
+                        time.sleep(.3)
+                        self.assertEqual(bench.status()["events"], result["events"], "No automatic heartbeat")
+                self.assertEqual([frame["seq"] for frame in sent], [0, 1, 2, 3])
+                self.assertEqual(len({frame["epoch"] for frame in sent[1:]}), 1)
+
+                bench.send_command({"command": "HELLO"})
+                now[0] += 1
+                bench.send_command({"command": "START", "condition": "WE_FT", "outputsIsolated": True})
+                self.assertEqual(bench.status()["phase"], "failed")
+                self.assertIn("STALE", bench.status()["message"])
+                self.assertEqual(bench.status()["events"][-1]["frame"]["code"], "STALE")
+            finally:
+                bench.disconnect()
+                worker.join(timeout=2)
+            self.assertFalse(worker.is_alive())
 
 
 if __name__ == "__main__":

@@ -7,10 +7,13 @@ const tcpHost = byId("tcp-host");
 const tcpPort = byId("tcp-port");
 const isolated = byId("isolated");
 const trace = byId("trace");
-let current = { phase: "ready", events: [] };
+const commands = ["hello", "start", "heartbeat", "stop"];
+let current = { phase: "ready", session: "idle", endpoint: null, events: [] };
 let traceKey = "";
 let submitting = false;
 let polling = false;
+let requestVersion = 0;
+let windowDeadline = 0;
 
 async function request(path, body) {
   const options = body === undefined ? {} : {
@@ -31,17 +34,38 @@ function showError(message = "") {
 
 function updateControls() {
   const usb = transport.value === "usb";
-  const running = current.phase === "running";
-  const busy = running || submitting;
+  const connected = Boolean(current.endpoint);
   const endpointReady = usb ? Boolean(usbPort.value) : tcpHost.value.trim() && tcpPort.validity.valid && tcpPort.value;
   byId("usb-fields").hidden = !usb;
   byId("tcp-fields").hidden = usb;
-  byId("connection-fields").disabled = busy;
-  byId("test-fields").disabled = busy;
-  byId("probe").disabled = busy || !endpointReady;
-  byId("cycle").disabled = busy || !endpointReady || !isolated.checked;
-  byId("stop").disabled = !running || submitting || current.message === "Stopping the test.";
+  byId("connection-fields").disabled = connected || submitting;
+  byId("connect").disabled = connected || submitting || !endpointReady;
+  byId("disconnect").disabled = !connected || submitting;
+  byId("hello").disabled = !connected || submitting;
+  byId("start").disabled = !connected || submitting || current.session !== "granted" || !isolated.checked;
+  byId("heartbeat").disabled = !connected || submitting || current.session !== "active";
+  byId("stop").disabled = !connected || submitting || current.session === "idle";
   byId("download").disabled = current.events.length === 0;
+}
+
+function renderWindow() {
+  const label = byId("window-label");
+  const progress = byId("window-progress");
+  const grant = current.session === "granted";
+  const labelText = grant ? "grant" : "lease";
+  const timed = grant || current.session === "active";
+  const remaining = Math.max(0, Math.round(windowDeadline - performance.now()));
+  progress.hidden = !timed;
+  if (timed) {
+    progress.max = grant ? 750 : 1000;
+    progress.value = remaining;
+    label.textContent = remaining > 0 ? "Estimated " + labelText + ": " + remaining + " ms left"
+      : "Estimated " + labelText + " expired. Send HELLO for a fresh run.";
+  } else if (current.session === "uncertain") {
+    label.textContent = "Receiver state unconfirmed. You can send STOP.";
+  } else {
+    label.textContent = "Send HELLO to request a 750 ms grant.";
+  }
 }
 
 async function refreshPorts() {
@@ -83,11 +107,26 @@ function traceRow(event) {
 }
 
 function render(status) {
+  if (current.endpoint && !status.endpoint) isolated.checked = false;
   current = status;
+  const endpoint = status.endpoint;
+  if (endpoint) {
+    transport.value = endpoint.transport;
+    if (endpoint.transport === "tcp") {
+      tcpHost.value = endpoint.host;
+      tcpPort.value = endpoint.port;
+    } else {
+      if (!Array.from(usbPort.options).some((option) => option.value === endpoint.port)) {
+        usbPort.add(new Option(endpoint.port, endpoint.port));
+      }
+      usbPort.value = endpoint.port;
+    }
+  }
+  windowDeadline = performance.now() + (status.remainingMs ?? 0);
   const phase = byId("phase");
   if (phase.dataset.phase !== status.phase) {
     phase.dataset.phase = status.phase;
-    phase.textContent = { ready: "Ready", running: "Running", passed: "Verified", stopped: "Stopped", failed: "Failed" }[status.phase];
+    phase.textContent = { ready: "Ready", passed: "Verified", failed: "Failed" }[status.phase];
   }
   if (byId("message").textContent !== status.message) byId("message").textContent = status.message;
   byId("sent").textContent = status.events.filter((event) => event.direction === "TX").length;
@@ -99,9 +138,11 @@ function render(status) {
     traceKey = nextTrace;
   }
   updateControls();
+  renderWindow();
 }
 
 async function submit(path, body) {
+  requestVersion++;
   submitting = true;
   showError();
   updateControls();
@@ -115,24 +156,30 @@ async function submit(path, body) {
   }
 }
 
-function start(mode) {
-  const body = { mode, transport: transport.value, condition: byId("condition").value,
-    outputsIsolated: isolated.checked };
+function connect() {
+  const body = { transport: transport.value };
   if (body.transport === "usb") {
     body.port = usbPort.value;
   } else {
     body.host = tcpHost.value.trim();
     body.port = Number(tcpPort.value);
   }
-  submit("/api/run", body);
+  submit("/api/connect", body);
+}
+
+function send(command) {
+  if (byId(command).disabled) return;
+  submit("/api/command", { command: command.toUpperCase(), condition: byId("condition").value,
+    outputsIsolated: isolated.checked });
 }
 
 async function poll() {
   if (polling || submitting) return;
   polling = true;
+  const version = requestVersion;
   try {
     const status = await request("/api/status");
-    if (!submitting) render(status);
+    if (!submitting && version === requestVersion) render(status);
   } catch (error) {
     showError("Dashboard disconnected. Keep the launcher window open and reload.");
   } finally {
@@ -143,9 +190,18 @@ async function poll() {
 byId("setup").addEventListener("submit", (event) => event.preventDefault());
 for (const field of [transport, usbPort, tcpHost, tcpPort, isolated]) field.addEventListener("input", updateControls);
 byId("refresh").addEventListener("click", refreshPorts);
-byId("probe").addEventListener("click", () => start("probe"));
-byId("cycle").addEventListener("click", () => start("cycle"));
-byId("stop").addEventListener("click", () => submit("/api/stop", {}));
+byId("connect").addEventListener("click", connect);
+byId("disconnect").addEventListener("click", () => submit("/api/disconnect", {}));
+for (const command of commands) byId(command).addEventListener("click", () => send(command));
+document.addEventListener("keydown", (event) => {
+  if (event.repeat || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey
+      || event.target.closest("input:not([type=checkbox]), select, textarea, [contenteditable]")) return;
+  const command = commands[Number(event.key) - 1];
+  if (command && !byId(command).disabled) {
+    event.preventDefault();
+    send(command);
+  }
+});
 byId("download").addEventListener("click", () => {
   const url = URL.createObjectURL(new Blob([JSON.stringify(current, null, 2) + "\n"], { type: "application/json" }));
   const link = document.createElement("a");
@@ -158,3 +214,4 @@ updateControls();
 refreshPorts();
 poll();
 setInterval(poll, 250);
+setInterval(renderWindow, 50);

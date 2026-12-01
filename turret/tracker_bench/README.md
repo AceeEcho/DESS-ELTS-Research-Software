@@ -26,7 +26,7 @@ simulator or install a receiver.
 | Stop | `STOP` | Ends the test and checks for `IDLE`. |
 | Save JSON | None | Downloads the command and reply trace, including measured reply times on this PC. |
 
-The bench sends STOP automatically after 10 seconds. Disconnect also ends
+The bench sends heartbeats until you select Stop. Disconnect also ends
 an active test. An exchange failure ends heartbeat renewal, and the Jetson
 still applies its own lease. The wire trace shows each command and reply.
 

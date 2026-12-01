@@ -106,8 +106,6 @@ function render(status) {
     phase.textContent = { ready: "Ready", passed: "Verified", failed: "Failed", running: "Running" }[status.phase];
   }
   if (byId("message").textContent !== status.message) byId("message").textContent = status.message;
-  byId("test-note").textContent = "Start runs a " + status.durationSeconds +
-    "-second test with automatic heartbeats. Stop ends it early.";
   byId("sent").textContent = status.events.filter((event) => event.direction === "TX").length;
   byId("acked").textContent = status.events.filter((event) => event.label === "Verified ACK").length;
   byId("empty").hidden = status.events.length > 0;

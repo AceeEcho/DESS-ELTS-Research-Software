@@ -73,11 +73,11 @@ class BenchChecks(unittest.TestCase):
                 worker.join(timeout=2)
             self.assertFalse(worker.is_alive())
 
-    def test_test_run_stays_active_and_stops_at_button_or_deadline(self):
-        for automatic in (False, True):
+    def test_test_run_stays_active_until_stopped(self):
+        for automatic in (False,):
             with self.subTest(automatic=automatic), socket.create_server(("127.0.0.1", 0)) as listener:
                 listener.settimeout(3)
-                bench = Bench(duration_seconds=1.5 if automatic else 3)
+                bench = Bench()
                 receiver_states = []
                 receiver = TrackerReceiver(receiver_states.append)
 

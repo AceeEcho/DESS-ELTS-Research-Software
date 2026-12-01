@@ -21,7 +21,6 @@ JETSON_USB_ID = (0x0955, 0x7020)
 IO_POLL_SECONDS = 0.020
 ACK_SECONDS = 0.100
 HEARTBEAT_SECONDS = 0.250  # Matches the station's TrackerSender interval.
-TEST_DURATION_SECONDS = 10
 MAX_REQUEST_BYTES = 2048
 WEB_ROOT = Path(__file__).with_name("web")
 
@@ -173,7 +172,7 @@ class TrackerExchange:
 
 
 class Bench:
-    def __init__(self, duration_seconds=TEST_DURATION_SECONDS):
+    def __init__(self):
         self.lock = threading.RLock()
         self.connection = ExitStack()
         self.io = None
@@ -183,13 +182,12 @@ class Bench:
         self.phase = "ready"
         self.message = "Choose the Jetson connection and connect."
         self.endpoint = None
-        self.duration_seconds = duration_seconds
         self.run_cancel = None
 
     def status(self):
         with self.lock:
             return {"phase": self.phase, "message": self.message, "endpoint": self.endpoint,
-                    "session": self.session, "durationSeconds": self.duration_seconds,
+                    "session": self.session,
                     "running": self.run_cancel is not None, "events": list(self.events)}
 
     def record(self, direction, label, frame, elapsed=None):
@@ -253,16 +251,12 @@ class Bench:
             threading.Thread(target=self.maintain_test, args=(cancel, started), daemon=True).start()
 
     def maintain_test(self, cancel, started):
-        deadline = started + self.duration_seconds
         due = started + HEARTBEAT_SECONDS
-        while not cancel.wait(max(0, min(due, deadline) - time.monotonic())):
+        while not cancel.wait(max(0, due - time.monotonic())):
             with self.lock:
                 if self.run_cancel is not cancel:
                     return
                 now = time.monotonic()
-                if now >= deadline:
-                    self.stop_test()
-                    return
                 try:
                     self.exchange.command("HEARTBEAT")
                 except OSError as error:

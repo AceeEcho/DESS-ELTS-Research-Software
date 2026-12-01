@@ -42,7 +42,7 @@ namespace Elts.Operator.Tests
             Assert.That(peer.EnableCount, Is.EqualTo(1));
             Assert.That(peer.Active, Is.False);
             Assert.That(peer.Frames.Select(line => (string)JObject.Parse(line)["type"]),
-                Is.EqualTo(new[] { "HELLO", "START", "STOP" }));
+                Is.EqualTo(new[] { "HELLO", "STOP", "HELLO", "START", "STOP" }));
         }
 
 #if UNITY_EDITOR_WIN
@@ -114,8 +114,7 @@ namespace Elts.Operator.Tests
                 Assert.That(session.Engine?.State, Is.EqualTo(SessionState.BlockReady), session.StationMessage);
                 Assert.That(session.TrackerSimulationStatus, Is.EqualTo("Simulator idle"));
                 ParticipantTutorialTests.ArmAfterInstructions(session, station);
-                if (transport is MockTrackerPeer mock) Assert.That(mock.Frames, Is.Empty, "Arming has no wire effect");
-                if (acknowledged != null) Assert.That(acknowledged("HELLO"), Is.False, "Arming has no wire effect");
+                if (transport is MockTrackerPeer mock) Assert.That(mock.Frames.Count, Is.EqualTo(2), "Arming has no wire effect");
                 Assert.That(session.StationParticipantTrigger(), Is.True);
                 limit = Time.realtimeSinceStartup + 5;
                 while (session.TrackerSimulationStatus != "Simulator active" && Time.realtimeSinceStartup < limit) yield return null;

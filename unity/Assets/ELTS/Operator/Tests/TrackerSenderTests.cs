@@ -264,7 +264,7 @@ namespace Elts.Operator.Tests
             Assert.That(f.Peer.Active, Is.False);
             f.Advance(1000);
             Assert.That(f.Sender.Status, Is.EqualTo("Simulator idle"));
-            Assert.That(f.Types, Is.EqualTo(new[] { "HELLO", "START" }));
+            Assert.That(f.Types, Is.EqualTo(new[] { "HELLO", "START", "HELLO", "STOP" }));
         }
 
         [TestCase(false)]
@@ -281,12 +281,13 @@ namespace Elts.Operator.Tests
             Assert.That(f.Peer.OpenAttempts, Is.EqualTo(opens));
             f.Advance(1);
             Assert.That(f.Peer.OpenAttempts, Is.EqualTo(opens + 1));
-            Assert.That(f.Peer.Frames.Count, Is.EqualTo(writes));
+            Assert.That(f.Peer.Frames.Count, Is.EqualTo(writes + 2));
+            Assert.That(f.Types.Skip(writes), Is.EqualTo(new[] { "HELLO", "STOP" }));
             Assert.That(f.Peer.Active, Is.False);
             f.Engine.PauseDevelopmentBlock();
             f.Engine.ResumeDevelopmentBlock();
             f.Pump();
-            Assert.That(f.Peer.Frames.Count, Is.EqualTo(writes + 2));
+            Assert.That(f.Peer.Frames.Count, Is.EqualTo(writes + 4));
             Assert.That(f.Peer.Active, Is.True);
         }
 
@@ -304,6 +305,18 @@ namespace Elts.Operator.Tests
         }
 
         private static string TypeOf(string line) => (string)JObject.Parse(line)["type"]!;
+
+        [Test]
+        public void ConnectionRequestsAndAcknowledgesIdleBeforeAnySession()
+        {
+            var clock = new ManualSharedClock(DateTimeOffset.UnixEpoch);
+            var peer = new MockTrackerPeer();
+            var sender = new TrackerSender(clock, peer);
+            for (int i = 0; i < 8; i++) sender.Pump();
+            Assert.That(peer.Frames.Select(TypeOf), Is.EqualTo(new[] { "HELLO", "STOP" }));
+            Assert.That(sender.Status, Is.EqualTo("Simulator idle"));
+            Assert.That(peer.Active, Is.False);
+        }
 
         private sealed class Fixture
         {
@@ -333,6 +346,7 @@ namespace Elts.Operator.Tests
                 Clock.Advance(TimeSpan.FromSeconds(1));
                 Engine.Tick();
                 if (connected) Pump();
+                if (connected) while (Peer.Frames.TryDequeue(out _)) { }
             }
 
             public void Start() { Engine.StartBlock(); Pump(); }

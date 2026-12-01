@@ -98,7 +98,14 @@ namespace Elts.Session
             connected = transport.TryOpen();
             openedAt = Now;
             reopenAt = openedAt + ReopenInterval;
-            if (connected) SetStatus("Simulator idle");
+            if (connected)
+            {
+                // A fresh grant lets the receiver acknowledge an explicit idle
+                // request before any session can start.
+                run = new Run(null, NewRunId());
+                Queue("HELLO", 0);
+                SetStatus("Simulator checking idle");
+            }
         }
 
         private bool FinishShutdown()
@@ -134,11 +141,16 @@ namespace Elts.Session
                 return;
             }
 
-            var id = new byte[16];
-            using (var random = RandomNumberGenerator.Create()) random.GetBytes(id);
-            run = new Run(segment, BitConverter.ToString(id).Replace("-", "").ToLowerInvariant());
+            run = new Run(segment, NewRunId());
             Queue("HELLO", 0);
             SetStatus("Simulator starting");
+        }
+
+        private static string NewRunId()
+        {
+            var id = new byte[16];
+            using (var random = RandomNumberGenerator.Create()) random.GetBytes(id);
+            return BitConverter.ToString(id).Replace("-", "").ToLowerInvariant();
         }
 
         private bool Eligible(SessionLiveSegment segment)
@@ -151,7 +163,7 @@ namespace Elts.Session
 
         private void RevokeIfNeeded()
         {
-            if (run != null && !run.Stopping && !Eligible(run.Segment)) Stop();
+            if (run?.Segment != null && !run.Stopping && !Eligible(run.Segment)) Stop();
         }
 
         private void Stop(string? fault = null)
@@ -175,7 +187,7 @@ namespace Elts.Session
             var current = run!;
             current.LastSequence = sequence;
             pending = new Request(command, sequence, TrackerProtocol.Encode(command, current.Id, current.Epoch,
-                sequence, command == "START" ? current.Segment.Condition : null));
+                sequence, command == "START" ? current.Segment!.Condition : null));
         }
 
         private void ServiceWrite()
@@ -250,7 +262,8 @@ namespace Elts.Session
             {
                 case "HELLO":
                     current.Epoch = reply.Epoch;
-                    Queue("START", 1);
+                    if (current.Segment == null) Stop();
+                    else Queue("START", 1);
                     break;
                 case "START":
                     SetStatus("Simulator active");
@@ -264,7 +277,7 @@ namespace Elts.Session
 
         private void RejectRequest(Request request, string reason)
         {
-            if (request.Command == "STOP") Disconnect(reason);
+            if (request.Command == "STOP" || run?.Segment == null) Disconnect(reason);
             else Stop(reason);
         }
 
@@ -272,7 +285,7 @@ namespace Elts.Session
 
         private sealed class Run
         {
-            public readonly SessionLiveSegment Segment;
+            public readonly SessionLiveSegment? Segment;
             public readonly string Id;
             public string? Epoch;
             public int LastSequence;
@@ -280,7 +293,7 @@ namespace Elts.Session
             public bool Stopping;
             public string StopStatus = "Simulator idle";
 
-            public Run(SessionLiveSegment segment, string id) { Segment = segment; Id = id; }
+            public Run(SessionLiveSegment? segment, string id) { Segment = segment; Id = id; }
         }
 
         private sealed class Request

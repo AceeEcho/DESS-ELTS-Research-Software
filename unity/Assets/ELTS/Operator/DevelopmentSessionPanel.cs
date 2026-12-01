@@ -252,6 +252,8 @@ namespace Elts.Operator
         private async Task CloseRecordingAsync()
         {
             desktop?.Detach();desktopSource=null;
+            // The IMU file must be closed before the summary hashes the run folder's files.
+            StopHeadImu(recording?.RunDirectory);
             if(acquisition != null) { await acquisition.StopAsync(); acquisition=null; }
             if(recording != null && recording.IsOpen && !await recording.CloseAsync())
             {
@@ -366,6 +368,8 @@ namespace Elts.Operator
             if(destroyed) return;
             destroyed=true;
             viveTrigger?.Dispose();
+            // The IMU handle belongs to the reader's SteamVR connection, so it goes first.
+            StopHeadImu(recording?.RunDirectory);headImuStream?.Dispose();headImuStream=null;
             liveReader?.Dispose();liveReader=null;liveHealth?.Dispose();liveHealth=null;
             tutorialNarration?.Dispose();tutorialNarration=null;
             desktop?.Dispose();

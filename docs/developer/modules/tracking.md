@@ -29,6 +29,36 @@ recording as a `LiveTrackingHealth` event and prompts the operator for a quick
 aim check. The log's wording is undocumented, so this advises and never gates
 data.
 
+### Head tracker IMU
+
+`TrackerImuStream` asks SteamVR for the head tracker's raw inertial stream
+through `IVRIOBuffer` path `/proc/{deviceIndex}/imu` (elements of
+`ImuSample_t`: SteamVR sample time, accelerometer X/Y/Z, gyroscope X/Y/Z,
+off-scale flags). It is read-only and uses `LiveTrackerReader`'s SteamVR
+connection; `ConnectionId` stops a handle from an old connection being reused.
+`DevelopmentHeadImu.cs` drains it every frame and `ImuCsvRecorder` writes it to
+`head-imu-{serial}.csv` in the run folder, on a background thread. The rows never
+enter `samples.ndjson` or `events.ndjson`; only a few `HeadImuRecording` events
+mark the stream opening or being refused and each file starting and closing
+(with its counts and the largest gap in SteamVR sample time). The file is closed
+before the recording's summary, so its SHA-256 is in
+`supplementaryChecksumsSha256`.
+
+Values are written exactly as delivered: device IMU axes (not the room frame)
+and SteamVR's units, which OpenVR does not document. `monotonicTicks` is the
+session clock (same as `samples.ndjson`) when the batch was read, shared by every
+row of that batch; `steamVrSampleTimeSeconds` is SteamVR's own time base, which
+is not mapped to the session clock. SteamVR may not offer this stream for VIVE
+Trackers. That has not been checked on the station hardware, nor has the sample
+rate. Settings: `recordHeadImu` and `headImuOnlyWhileAiming` in
+`live-tracking.json`.
+
+```text
+dotnet run --project tools/runtime-tests/ImuRecordingChecks.csproj
+```
+
+checks the file format and bookkeeping with invented readings only.
+
 Poses are sampled at the display frame rate, not at the 250 Hz recording rate,
 and the trigger is read once per frame. Neither is a hardware timing
 measurement. Nothing in this section has been checked against physical

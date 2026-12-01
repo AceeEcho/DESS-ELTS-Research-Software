@@ -141,6 +141,7 @@ namespace Elts.Operator
             health = liveHealthNote, steamVrLogFollowed = liveHealth?.Following == true,
             frameChangesSinceAimCheck = liveHealth?.FrameChanges ?? 0, trackerResetsSinceAimCheck = liveHealth?.TrackerResets ?? 0,
             aim = liveAimValid ? new[] { liveAimU, liveAimV } : null,
+            headImu = HeadImuState,
         };
 
         private void InitializeLiveTracking()
@@ -233,6 +234,7 @@ namespace Elts.Operator
                 else if (pulled) LiveProcedureInput("trigger", now);
             }
             LogLiveTrackerPoses(now, "periodic");
+            UpdateHeadImu(now);
             WatchSteamVrHealth(now);
         }
 
@@ -642,8 +644,7 @@ namespace Elts.Operator
             {
                 // Only while aim matters (a running test, practice, or the walkthrough's target scene),
                 // so the recording does not fill with poses from breaks and slides.
-                bool aiming = engine != null && (engine.State == SessionState.BlockRunning || engine.State == SessionState.Practice || tutorial.LiveScene);
-                if (!aiming || now < liveNextRawLog) return;
+                if (!LiveAimingPhase || now < liveNextRawLog) return;
                 liveNextRawLog = now + liveSettings.rawPoseLogSeconds;
             }
             // A trigger record carries the poses that were published for it; the periodic record carries this frame's.

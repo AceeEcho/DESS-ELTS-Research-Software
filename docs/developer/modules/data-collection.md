@@ -9,6 +9,7 @@ no SQL server, Python installation or separate database setup is required.
 | What | Where | Notes |
 | --- | --- | --- |
 | Raw recording: tracker samples, targets, events, checksums | One run folder per recording (`samples.ndjson`, `targets.ndjson`, `events.ndjson`, `session-summary.json`) | Authoritative and never modified. Read in place by the viewer, replay and analysis |
+| Head tracker IMU (live tracking only) | `head-imu-{serial}.csv` in the run folder | Raw accelerometer and gyroscope rows as SteamVR delivered them, one per sample; a separate file, not part of the three streams. Covered by the summary's supplementary checksums and included in **Raw archive**. Written only when SteamVR offers the stream; see [tracking](tracking.md#head-tracker-imu) |
 | Results: one row per task attempt | `collection.sqlite` (`task_results`) and **Export results** → **Results** sheet | Derived from each recording's events |
 | Individual shots | `task_shots` and the **Shots** sheet | One row per accepted shot |
 | Participant code | `participant.json` in each run folder, and the collection | Numeric ID; pseudonymous; the only identity in a recording |

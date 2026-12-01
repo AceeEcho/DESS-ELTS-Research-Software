@@ -48,6 +48,8 @@ namespace Elts.Operator
         public string Status { get; private set; } = "Connecting to SteamVR";
         /// <summary>SteamVR's identity for the current tracking frame; it changes when SteamVR builds a new one.</summary>
         public string UniverseId { get; private set; } = "";
+        /// <summary>Changes whenever this reader opens or drops a SteamVR connection, so handles from an old one are not reused.</summary>
+        public int ConnectionId { get; private set; }
 
         public void Poll(double seconds)
         {
@@ -62,7 +64,7 @@ namespace Elts.Operator
                     var error = EVRInitError.None;
                     system = OpenVR.Init(ref error, EVRApplicationType.VRApplication_Background);
                     if (system == null || error != EVRInitError.None) { Status = "Start SteamVR"; return; }
-                    ownsRuntime = true; serialsAt = 0;
+                    ownsRuntime = true; serialsAt = 0; ConnectionId++;
                 }
                 if (seconds >= serialsAt) { serialsAt = seconds + SerialRefreshSeconds; RefreshSerials(system); }
                 system.GetDeviceToAbsoluteTrackingPose(ETrackingUniverseOrigin.TrackingUniverseRawAndUncalibrated, 0, poses);
@@ -118,6 +120,16 @@ namespace Elts.Operator
             return LiveTrackerSample.Missing(serial, "not found in SteamVR");
         }
 
+        /// <summary>SteamVR's device index for a connected tracker, for device-level streams such as the IMU.</summary>
+        public bool TryGetDeviceIndex(string serial, out uint deviceIndex)
+        {
+            deviceIndex = OpenVR.k_unTrackedDeviceIndexInvalid;
+            if (!Connected || String.IsNullOrEmpty(serial)) return false;
+            for (uint index = 0; index < serials.Length; index++)
+                if (serials[index] == serial && poses[index].bDeviceIsConnected) { deviceIndex = index; return true; }
+            return false;
+        }
+
         private void RefreshSerials(CVRSystem system)
         {
             var text = new StringBuilder(128);
@@ -150,7 +162,7 @@ namespace Elts.Operator
         private void Release()
         {
             if (ownsRuntime) { try { OpenVR.Shutdown(); } catch (Exception) { /* SteamVR already gone. */ } }
-            ownsRuntime = false; Connected = false;
+            ownsRuntime = false; Connected = false; ConnectionId++;
             for (int index = 0; index < serials.Length; index++) serials[index] = null;
         }
         public void Dispose() { Release(); }
@@ -194,6 +206,16 @@ namespace Elts.Operator
         /// pose for up to this long (seconds) instead of blanking. Recorded samples stay unavailable.
         /// </summary>
         public double renderHoldSeconds = 0.5;
+        /// <summary>
+        /// Write the head tracker's raw IMU stream (accelerometer and gyroscope, as SteamVR
+        /// gives them) to its own CSV file in each recording folder, when SteamVR offers it.
+        /// </summary>
+        public bool recordHeadImu = true;
+        /// <summary>
+        /// Write IMU rows only while aim matters (a running test, practice, or the walkthrough's
+        /// target scene), like the raw poses. False writes them for the whole recording.
+        /// </summary>
+        public bool headImuOnlyWhileAiming = true;
 
         public void Validate()
         {

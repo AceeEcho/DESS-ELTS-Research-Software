@@ -149,6 +149,8 @@ left out keeps its default. The names and meanings are in `LiveTrackingSettings`
 | `eyeTowardTargetM` | `0` | Moves the eye along the sight line; use a positive value (metres) for a head tracker worn behind the eye |
 | `dotDiameterM` | `0.025` | Dot size on the glass |
 | `looseFitDegrees` | `0.5` | Typical miss above which a fit is called loose |
+| `recordHeadImu` | `true` | Save the head tracker's raw accelerometer and gyroscope to its own file |
+| `headImuOnlyWhileAiming` | `true` | Save IMU rows only during a test, practice or the walkthrough's target scene; `false` saves them for the whole recording |
 
 ## What is recorded
 
@@ -161,6 +163,13 @@ left out keeps its default. The names and meanings are in `LiveTrackingSettings`
   while a test, practice or the walkthrough's target scene is running, and at
   every trigger pull.
 - `LiveTrackingHealth` events hold what SteamVR's log reported.
+- `head-imu-{serial}.csv`, in the same run folder, holds the head tracker's raw
+  accelerometer and gyroscope, one row per sample, when SteamVR offers that
+  stream. Columns: `monotonicTicks` (session clock when read, 100 ns),
+  `steamVrSampleTimeSeconds`, `accelX/Y/Z`, `gyroX/Y/Z`, `offScaleFlags`. Values
+  are in the tracker's own axes and SteamVR's units, unconverted.
+  `HeadImuRecording` events say whether the stream was available and how many
+  rows each file holds. Open the file in Excel or any CSV reader.
 - `DevelopmentInputSource` says whether live tracking was driving the session.
 
 ## If something looks wrong

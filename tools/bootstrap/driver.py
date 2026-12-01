@@ -330,6 +330,7 @@ def run(args) -> tuple[dict, Path]:
                         ("SessionAcquisitionChecks", " session acquisition checks"),
                         ("CalibrationChecks", " calibration checks"),
                         ("SightLineChecks", " sight-line checks"),
+                        ("ImuRecordingChecks", " IMU recording checks"),
                         ("EltsLinkChecks", " synthetic ELTS-link checks"),
                         ("EltsSessionChecks", " ELTS session adapter checks"),
                     )

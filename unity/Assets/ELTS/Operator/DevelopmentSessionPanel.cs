@@ -48,7 +48,7 @@ namespace Elts.Operator
         private IEltsLink? eltsLink;
         private TrackerSender? trackerSimulation;
         private Task? trackerWorker;
-        private string? trackerSimulatorPort;
+        private string? trackerSimulatorEndpointLabel;
         private string? trackerSimulatorLaunchError;
         private DevelopmentSessionScenario? scenario;
         private Task? operation;
@@ -98,6 +98,8 @@ namespace Elts.Operator
             Bind("reconnectLink", () => Act(() => {
                 eltsLink?.SimulateReconnect();
                 engine!.Abort("Operator link reconnect; explicit new attempt required.");
+                if (view.Configuration.Machine.EltsEndpointKind == EltsEndpointKind.Tcp)
+                    trackerSimulation?.RequestReconnect();
             }));
             InitializeCalibrationControls();
             InitializeDashboard();
@@ -208,15 +210,13 @@ namespace Elts.Operator
         }
 
         /// <summary>
-        /// Builds the link the configured endpoint names. A TCP endpoint opens
-        /// the development transport to the turret listener; mock and null stay
-        /// in-process. No endpoint authorizes energizing hardware.
+        /// The session fixture supplies local condition checks and recording
+        /// events. TrackerSender owns the separate TCP or USB exchange.
         /// </summary>
         private static IEltsLink CreateConfiguredLink(DevelopmentConfiguration config, ISharedClock clock)
         {
             switch (config.Machine.EltsEndpointKind)
             {
-                case EltsEndpointKind.Tcp: return new TcpEltsLink(clock, config.Machine.EltsTcpHost, config.Machine.EltsTcpPort);
                 case EltsEndpointKind.Null: return new NullEltsLink(clock);
                 default: return new MockEltsLink(new SimulatedEltsController(clock));
             }
@@ -226,7 +226,7 @@ namespace Elts.Operator
         {
             switch (config.Machine.EltsEndpointKind)
             {
-                case EltsEndpointKind.Tcp: return "Live controller link tcp://" + config.Machine.EltsTcpHost + ":" + config.Machine.EltsTcpPort + " (development transport; lifecycle commands only)";
+                case EltsEndpointKind.Tcp: return "Tracker v1 over " + config.Machine.EltsEndpoint + " (development)";
                 case EltsEndpointKind.Null: return "Null controller link; no device connection";
                 default: return "In-process mock controller; no device connection";
             }
@@ -277,9 +277,6 @@ namespace Elts.Operator
         private async Task CloseRecordingAsync()
         {
             desktop?.Detach();desktopSource=null;
-            // Drop the transport so a turret listener never holds permission or
-            // a connection from a closed recording. A later Send reconnects.
-            if(eltsLink is IDisposable disposableLink) disposableLink.Dispose();
             // The IMU file must be closed before the summary hashes the run folder's files.
             StopHeadImu(recording?.RunDirectory);
             if(acquisition != null) { await acquisition.StopAsync(); acquisition=null; }
@@ -379,9 +376,9 @@ namespace Elts.Operator
             root.Q<Button>("syncMarker").SetEnabled(!IsBusy && engine!=null && !closing);
             root.Q<DropdownField>("neLinkMode").SetEnabled(!IsBusy && (engine==null || closing));
             root.Q<Button>("reconnectLink").SetEnabled(!IsBusy && engine!=null && !closing);
-            Label("linkStatus", "ELTS link " + config.Machine.EltsEndpoint + ": " + (eltsLink?.State.ToString()??"not created") +
-                " • permission " + (eltsLink?.LedPermission==true?"true":"false") + ". D-10 pending." +
-                (trackerSimulation == null ? "" : "\n"+trackerSimulation.Status));
+            Label("linkStatus", "Session fixture: " + (eltsLink?.State.ToString()??"not created") +
+                " • simulated permission " + (eltsLink?.LedPermission==true?"true":"false") +
+                (TrackerSimulatorDisplay is string trackerStatus ? "\n" + trackerStatus : ""));
             RefreshCalibrationControls();
             dashboard?.Refresh();
         }
@@ -460,6 +457,13 @@ namespace Elts.Operator
 
         private void ConfigureTrackerSimulator()
         {
+            var machine = view.Configuration.Machine;
+            if (machine.EltsEndpointKind == EltsEndpointKind.Tcp)
+            {
+                UseTrackerSimulator(new TcpTrackerTransport(machine.EltsTcpHost, machine.EltsTcpPort));
+                trackerSimulatorEndpointLabel = "TCP tracker · " + machine.EltsEndpoint;
+                return;
+            }
 #if UNITY_STANDALONE_WIN || UNITY_EDITOR_WIN
             // Tests inject their own peer. The GUI development player tries the verified simulator on COM4.
             if (Application.isEditor || !Debug.isDebugBuild) return;
@@ -469,7 +473,7 @@ namespace Elts.Operator
                     Environment.GetCommandLineArgs(), useDefault: !Application.isBatchMode);
                 if (port == null) return;
                 UseTrackerSimulator(new WindowsTrackerSimulatorTransport(port));
-                trackerSimulatorPort = port;
+                trackerSimulatorEndpointLabel = "USB tracker · " + port;
                 Debug.Log("ELTS USB tracker simulator requested on " + port);
             }
             catch (ArgumentException error)
@@ -495,6 +499,6 @@ namespace Elts.Operator
 
         internal string? TrackerSimulationStatus => trackerSimulation?.Status;
         internal string? TrackerSimulatorDisplay => trackerSimulatorLaunchError ??
-            (trackerSimulatorPort == null ? null : "USB tracker · " + trackerSimulatorPort + " · " + TrackerSimulationStatus);
+            (trackerSimulatorEndpointLabel == null ? null : trackerSimulatorEndpointLabel + " · " + TrackerSimulationStatus);
     }
 }

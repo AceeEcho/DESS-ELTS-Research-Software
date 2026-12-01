@@ -35,7 +35,7 @@ Commands assume the repository root on Windows x64, which is the only platform t
 
 `START-ELTS.cmd` builds or reuses `ELTS-Synthetic.exe`, then opens two windows: the participant game and a loopback browser dashboard. The browser path forces the input source **Mouse and keyboard** (`DevelopmentStationSession` sets `DesktopInputOption`). Poses come from `DesktopTrackingSource` with identity `desktop-mouse-keyboard-room-v1`. The staged tracker serials are the literals `SYNTHETIC-HEAD` and `SYNTHETIC-WEAPON` in [`config/rig/templates/synthetic-rig.json`](../../config/rig/templates/synthetic-rig.json). The station then marks displays, SteamVR, and both trackers ready in code (`SteamVrRunning=true`, `TrackersBoundAndValidForTwoSeconds=true` in `DevelopmentSessionPanel`). The workbench label states the substitution: `Emulated: displays and SteamVR. In-process mock controller; no device connection.`
 
-The startup constructs the link named by `eltsEndpoint` (`config/local.json`, `schemas/config/local.schema.json`). The default `mock://elts` constructs `MockEltsLink` around `SimulatedEltsController`, an in-memory `LedPermission` flag; `null://elts` selects `NullEltsLink`; a development `tcp://host:port` constructs `TcpEltsLink`, which opens a socket to the [turret listener](../../turret/README.md) and reads every state from the wire. Any other endpoint string fails configuration load. The repository has no GPIO, serial adapter, or systemd unit for the listener, and the listener's default output drives no hardware ([controller boundary](../developer/modules/elts-link.md#controller-jetson-boundary)).
+The default `mock://elts` runs the in-process session fixture. `null://elts` selects the null link. A configured `tcp://host:port` starts the existing tracker sender over TCP and uses the local session fixture for recording events. Check the administrator run panel for tracker connection status and [the listener guide](../../turret/README.md) for setup.
 
 `config/staging.json` allows only `"mode": "synthetic"`. `StudyReady` is forced false. `scripts/setup-study-machine.ps1` and `scripts/start-study.ps1` call the driver actions `setup-study-machine` and `start-study`, which fail closed with: `Study provisioning/packaging/startup is unavailable: approved study configuration, physical acceptance and release gates remain pending.`
 
@@ -417,7 +417,7 @@ Fixture timing defaults, not approved safety values: heartbeat **3 s**, extra ma
 
 For a WE block the adapter requires `HELLO`, `ARM`, and `START` to be acknowledged before the block runs. `Tick` advances the mock and fails the session if permission drops or the mock hits its time limit. The default NE mode is `Idle`: the adapter sends `DISARM` before an NE block. `Armed` is the other dropdown value on the Unity workbench (`neLinkMode`), default `Idle`. Neither mode is a study decision. The workbench link line ends with `D-10 pending.` The browser station hides that workbench; the browser page does not show that sentence.
 
-The same exchange also runs live: set `eltsEndpoint` in `config/local.json` to `tcp://<turret-host>:5050`, start the [turret listener](../../turret/README.md) on the controller, re-stage, and run a session. `TcpEltsLink` carries the identical commands over a socket, fails closed to `Idle` with no permission on any socket, timeout, or protocol fault, and reconnects lazily on the next command. The listener mirrors the fixture's state machine, replay cache, and NACK codes, and adds asynchronous `STATE` messages when permission ends on its own. Its permission output drives no hardware.
+The [TCP tracker listener](../../turret/README.md) uses the tracker v1 messages from the Jetson USB setup. Check its stdout for `HELLO`, `START`, `HEARTBEAT`, `STOP`, and their replies.
 
 `EltsClockOffsetEstimate` stores Unity sent ticks, Unity ack ticks, and Jetson ticks and computes `(sent + ack) / 2 - jetson`. The session event `EltsOffset` stores raw endpoint-minus-Unity ticks. Neither value is an approved synchronization result.
 
@@ -440,7 +440,7 @@ These projects need the .NET SDK in `global.json`. They do not open a socket. `c
 
 ### Symptom: the apparatus lights never change
 
-**Likely cause.** No code path in the player or the turret listener drives a lamp. `LedPermission` is an in-memory Boolean on the mock or on the listener, whose default output logs and drives nothing. Even with `config/local.json` `eltsEndpoint` set to a `tcp://host:port` listener, no physical light is attached.
+**Likely cause.** The local fixture's `LedPermission` and the TCP listener's `ACTIVE` state describe simulated output.
 
 **Check.** In the recording, search `events.ndjson` for `EltsState` and `EltsNack`. A link failure names one of the NACK codes above or an `EltsLinkLoss`. With a `tcp://` endpoint, also check the listener's stdout log for the matching `rx`/`tx` lines and that the listener process is running and reachable on its port.
 
@@ -566,7 +566,7 @@ The calibration "eye" is a different thing: `Eye` input is Left or Right plus a 
 
 - The apparatus is described as built. The safety and follow-up docs record one base station, two Vive trackers, mounting posts, and a headband with mounts as available. Other required test/metrology equipment must still be confirmed. Availability is not physical validation.
 - Unity may send lifecycle commands only. It must not send poses, world targets, turret angles, or per-LED commands. A normally closed physical E-stop and device-owned safeguards stay independent of Unity ([safety](../safety/README.md)).
-- The in-repo controllers are the simulated one in [the previous section](#simulated-jetson-controller) and the development [turret listener](../../turret/README.md) with its `TcpEltsLink` transport. The [controller boundary](../developer/modules/elts-link.md#controller-jetson-boundary) states the repository has no GPIO, serial, LED, or E-stop code and no copy of the existing controller; the listener's default output drives no hardware.
+- The in-process fixture and the development [tracker v1 listener](../../turret/README.md) both model controller state. The [controller boundary](../developer/modules/elts-link.md#controller-jetson-boundary) describes the missing connection to the installed controller.
 - The fixture schema is explicitly not compatible with the built controller. Field names and tick units are development conventions.
 - Before a real wrapper: the ELTS code owner must supply controller source or a reviewed wire contract, the LED-permission feedback point, and the selected D-03 transport. D-10 must choose NE behavior. D-13 must decide exposure and maximum-on time. Link timing, shutdown, E-stop, and light behavior need bench evidence ([controller boundary](../developer/modules/elts-link.md#controller-jetson-boundary)).
 - The simulation, from the briefing, draws three turrets (two outer LED units and a central Brio) and says that drawing does not implement the Brio/Jetson vision pipeline. Light lines are symbolic, not an exposure calculation.
@@ -574,18 +574,18 @@ The calibration "eye" is a different thing: `Eye` input is Left or Right plus a 
 
 **Symptom.** The Jetson is powered, or the LEDs are dark, and the dashboard still runs a session.
 
-**Cause in this build.** By default the session talks to `SimulatedEltsController` in the same process. A WE block can show a simulated permission true in the hidden workbench with no lamp attached. Setting `eltsEndpoint` to `tcp://host:port` moves the same exchange onto a socket to the development turret listener; its permission output still drives no lamp.
+**Cause in this build.** The fixture can show simulated permission in the workbench. A `tcp://host:port` endpoint also sends tracker v1 lifecycle messages to the development listener, which logs simulated states.
 
 **Check.**
 
 1. `config/local.json` `eltsEndpoint` is `mock://elts`, `null://elts`, or a development `tcp://host:port` endpoint.
-2. `events.ndjson` contains `EltsCommand` / `EltsAck` / `EltsState`. With the mock they are produced locally; with a `tcp://` endpoint they mirror the listener's wire log and `EltsOffset` carries real endpoint clocks.
+2. `events.ndjson` contains local fixture events including `EltsCommand`, `EltsAck`, and `EltsState`. For TCP wire evidence, check the listener's `rx` and `tx` logs.
 3. The listener is started manually on the controller (`python3 turret/elts_listener.py --port 5050`); there is no service file in this repo.
 4. `python tools/config/stage.py --check` succeeds only for the synthetic bundle.
 
 **Fix.** Use the simulated link for software rehearsal and read NACK codes if a WE block fails immediately. Hardware control waits on the code owner and on D-03, D-10, and D-13. The shipped package "does not install device software, open a controller endpoint, energize hardware, or authorize physical work" ([hardware follow-up](hardware-follow-up.md)).
 
-> **GAP-HW-JETSON-TRANSPORT (D-03).** A development TCP transport and turret listener now exist (`tcp://host:port` in `config/local.json`, `turret/elts_listener.py`), but the approved transport is undecided: no serial device, baud, UDP port, or MQTT topic is recorded, and the TCP choice has no bench evidence or owner review behind it. `elts-link.md` says the checks have no serial, UDP, MQTT, device, process, GPIO, servo, camera, light, or physical E-stop access. Who can answer: the ELTS code owner (source or reviewed wire contract and the LED-permission feedback point) and the controller engineer with the research lead ([hardware follow-up](hardware-follow-up.md) controller row).
+> **GAP-HW-JETSON-TRANSPORT (D-03).** Development supports tracker v1 over TCP and over the earlier Jetson USB simulator connection. The controller engineer and research lead still need to confirm the installed interface and verify it on the rig. See the [controller integration follow-up](hardware-follow-up.md#remaining-validation).
 
 > **GAP-HW-JETSON-OS.** No OS image, login, hostname, or systemd unit is recorded. `jetsonBaseline` is `pending device inspection`. Who can answer: the controller engineer; the repo does not name a separate Jetson-image owner.
 
@@ -615,7 +615,7 @@ Open decisions change what a "wrong" session looks like. They are not hidden set
 | GAP-HW-EYE | Wearable eye-tracker model, placement, SDK, and file format. Calibration "eye" is a tracker-to-eye offset. | No follow-up row. Nearest text: README project status and the tutorial outline |
 | GAP-HW-POLAR | Polar is not named. Heart-rate model, radio, pairing, and file format are absent. | No follow-up row. Nearest text: README project status |
 | GAP-SW-NASATLX | Questionnaire content, storage, and join to session ids. | Research lead for the protocol; no software owner named |
-| GAP-HW-JETSON-TRANSPORT | D-03 transport: the development default is TCP to `turret/elts_listener.py` (`tcp://host:port` alongside `mock://elts` and `null://elts`); no serial, UDP, or MQTT and no bench evidence or owner review. | ELTS code owner; controller engineer and research lead |
+| GAP-HW-JETSON-TRANSPORT | D-03 transport: tracker v1 supports development TCP and the USB simulator. The installed controller and rig still need verification. | ELTS code owner; controller engineer and research lead |
 | GAP-HW-JETSON-OS | Jetson OS, host, login, and service. `jetsonBaseline` is `pending device inspection`. | Controller engineer; no separate image owner named |
 | GAP-HW-ELTS-LIGHTS | LED map, permission feedback point, and Brio connection. The three-turret picture is a briefing illustration. | ELTS code owner; controller engineer |
 | GAP-HW-ESTOP | Physical E-stop connector, pin, and reset procedure. The software latch is not that circuit. | Safety lead and controller engineer |

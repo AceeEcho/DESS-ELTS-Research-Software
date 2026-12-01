@@ -253,6 +253,20 @@ namespace Elts.Operator.Tests
             Assert.That(f.Types.Count(type => type == "START"), Is.EqualTo(1));
         }
 
+        [Test]
+        public void RequestedReconnectClosesThePeerAndDoesNotRestartTheLiveEdge()
+        {
+            var f = new Fixture(durationMs: 5000);
+            f.Start();
+            Assert.That(f.Peer.Active, Is.True);
+            f.Sender.RequestReconnect();
+            f.Pump();
+            Assert.That(f.Peer.Active, Is.False);
+            f.Advance(1000);
+            Assert.That(f.Sender.Status, Is.EqualTo("Simulator idle"));
+            Assert.That(f.Types, Is.EqualTo(new[] { "HELLO", "START" }));
+        }
+
         [TestCase(false)]
         [TestCase(true)]
         public void ReconnectNeverReplaysTheCurrentEdge(bool connectedAtStart)

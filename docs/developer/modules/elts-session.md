@@ -1,12 +1,11 @@
 # Development ELTS session adapter
 
-`SessionEltsLinkAdapter` is a pure bridge from the session state machine to the
-`IEltsLink` protocol. It is transport-agnostic: the injected link may be the
-synthetic mock, the null link, or the development `TcpEltsLink` speaking to the
-[turret listener](../../../turret/README.md). It cannot energize hardware by
-itself, and a real controller integration remains subject to the controller
-contract, D-03 review, physical fail-safe validation, and the approved WE/NE
-study behavior.
+`SessionEltsLinkAdapter` bridges the session state machine to the in-process
+mock or null link. The separate `TrackerSender` observes committed live
+segments and uses the same tracker v1 protocol over USB or a configured
+`tcp://host:port` connection to the [turret listener](../../../turret/README.md).
+The sender uses a worker so network and serial I/O stay off Unity's main thread.
+Its connection status appears in the administrator run panel.
 
 The session engine calls `PrepareBlock` for every condition. For WE it requires
 successful synthetic `HELLO`, `ARM`, and then `START` acknowledgement before the

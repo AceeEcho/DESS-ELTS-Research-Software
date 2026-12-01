@@ -54,7 +54,7 @@
         </ui:VisualElement>
         <ui:VisualElement name="devicesModule" class="task-module hidden">
           <ui:Label text="Tracking and controller" class="section-title" /><ui:Label name="deviceBindings" class="body-copy" /><ui:Label name="linkStatus" class="review-output" />
-          <ui:DropdownField name="neLinkMode" label="Controller link NE mode" tooltip="Set before creating a session." />
+          <ui:DropdownField name="neLinkMode" label="Session fixture NE mode" tooltip="Set before creating a session." />
           <ui:Button name="reconnectLink" text="Reconnect link and abort" class="danger-outline" /><ui:Label text="This ends the current attempt. Start an explicit rerun to continue testing." class="small muted" />
           <ui:VisualElement class="section-divider" /><ui:Label text="Physical validation pending" class="section-title" /><ui:Label text="Measured calibration, tracker binding, display mapping, controller timing and the physical E-stop require testing equipment. This workspace cannot certify them." class="body-copy muted" />
         </ui:VisualElement>

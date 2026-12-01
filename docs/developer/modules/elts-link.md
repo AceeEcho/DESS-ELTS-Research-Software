@@ -1,6 +1,6 @@
 # ELTS development link module
 
-This module is a development-only boundary for `DEV-10.S001`. It provides a strict newline-delimited JSON codec, `IEltsLink`, a `NullEltsLink`, a `MockEltsLink` backed by a `SimulatedEltsController`, and a `TcpEltsLink` that carries the same protocol over a live TCP socket to the turret listener in [`turret/`](../../../turret/README.md). The session selects the implementation from the `eltsEndpoint` machine setting: `mock://elts` (default) and `null://elts` stay in process; `tcp://host:port` opens the development transport. The only modelled output is the controller's in-memory `LedPermission` Boolean. It has no serial, UDP, MQTT, device, process, GPIO, servo, camera, light, or physical E-stop access; the TCP transport reaches only the configured endpoint and speaks lifecycle commands.
+This module is a development-only boundary for `DEV-10.S001`. It provides a strict newline-delimited JSON codec, `IEltsLink`, a `NullEltsLink`, and a `MockEltsLink` backed by a `SimulatedEltsController`. The only modeled output is the controller's in-memory `LedPermission` Boolean. The separate `TrackerSender` uses tracker v1 over USB or TCP to the [development listener](../../../turret/README.md).
 
 The fixture protocol version is `development-synthetic-v1`, documented by [`../../schemas/protocol/elts-development-synthetic-v1.schema.json`](../../../schemas/protocol/elts-development-synthetic-v1.schema.json). Its command concepts and required content come from the specification section 11 message table: `HELLO`, `ARM`, `DISARM`, `START`, `STOP`, `PING`, `STATUS`, `ACK`, `NACK`, and `STATE`. The lower-camel field spellings and integer `*MonotonicTicks` representation are explicit fixture conventions, not a claim about the existing controller. Tick values are nonnegative `TimeSpan` ticks (100 ns) measured by the local endpoint's monotonic clock. They are never UTC and do not decide cross-device synchronization.
 
@@ -16,25 +16,14 @@ Run the deterministic development checks with a Unity-compatible Newtonsoft DLL 
 dotnet run --project tools/runtime-tests/EltsLinkChecks.csproj -p:NewtonsoftPath="C:\Program Files\Unity\Hub\Editor\6000.3.23f1\Editor\Data\Managed\Newtonsoft.Json.dll"
 ```
 
-The checks validate codec strictness, lifecycle and ACK semantics, duplicate replay/conflict handling, reconnect behavior, heartbeat and maximum-duration fixture exits, simulated E-stop latching, prohibited command fields, the null-link boundary, raw clock-offset math, and the TCP transport against a loopback endpoint (lifecycle, replay, heartbeat lapse, asynchronous STATE, disconnect and reconnect fail-closed, reply timeout, sequence mismatch). They cannot prove controller compatibility, safety behavior, physical E-stop operation, actual stimulus onset, or hardware timing. Those remain deferred to D-03, D-10, D-13, the ELTS code owner, and bench testing.
-
-An optional bench smoke drives a live listener over the wire; it is software-level verification only:
-
-```text
-py -3 turret/elts_listener.py --host 127.0.0.1 --port 5055
-dotnet run --project tools/runtime-tests/EltsLinkChecks.csproj -p:NewtonsoftPath="..." -- --interop 127.0.0.1 5055
-```
+The checks validate codec strictness, lifecycle and ACK semantics, replay handling, reconnect behavior, heartbeat and maximum-duration fixture exits, simulated E-stop latching, prohibited fields, the null link, and raw clock-offset math. See the [tracker listener checks](../../../turret/README.md) for TCP coverage.
 
 ## Controller (Jetson) boundary
 
-`DEV-10` supplies the C# fixture protocol, the simulated controller, the
-`TcpEltsLink` development transport, and a development listener for the turret
-controller: [`turret/elts_listener.py`](../../../turret/README.md), a stdlib-only
-Python service that speaks this protocol over TCP with the same state machine,
-replay cache, sequence watermark, and NACK codes as the fixture. The repository
-still contains no GPIO access, serial adapter, LED control, E-stop control, or
-copy of the existing ELTS controller, and the listener's default permission
-output drives no hardware.
+The [development listener](../../../turret/README.md) accepts the same tracker
+v1 lifecycle messages that `TrackerSender` sends to the Jetson USB simulator.
+The listener uses TCP and logs simulated state changes. The controller owner
+still needs to confirm the installed controller's interface and physical output.
 
 The fixture schema is [`elts-development-synthetic-v1.schema.json`](../../../schemas/protocol/elts-development-synthetic-v1.schema.json).
 It follows the concepts in specification section 11, but its explicit field names,

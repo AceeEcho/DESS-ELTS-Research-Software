@@ -31,6 +31,7 @@ namespace Elts.Session
         private bool partialLine;
         private int repairOffset;
         private int shutdown;
+        private int reconnect;
         private string status = "Simulator disconnected";
 
         public TrackerSender(ISharedClock clock, ITrackerByteTransport transport)
@@ -42,6 +43,7 @@ namespace Elts.Session
         public string Status => Volatile.Read(ref status);
         public void ObserveSession(SessionEngine? session) => Volatile.Write(ref engine, session);
         public void RequestShutdown() => Interlocked.Exchange(ref shutdown, 1);
+        public void RequestReconnect() => Interlocked.Exchange(ref reconnect, 1);
         private bool ShuttingDown => Volatile.Read(ref shutdown) != 0;
         private SessionLiveSegment? Live => Volatile.Read(ref engine)?.LiveSegment;
         private long Now => clock.Now.Ticks;
@@ -51,9 +53,13 @@ namespace Elts.Session
         {
             try
             {
+                if (Interlocked.Exchange(ref reconnect, 0) != 0 && !ShuttingDown)
+                {
+                    Disconnect("Simulator reconnecting");
+                }
                 if (!connected)
                 {
-                    if (ShuttingDown) return false;
+                    if (ShuttingDown) return FinishShutdown();
                     // A live edge observed while disconnected is retired even if this open succeeds.
                     lastConsidered = Live ?? lastConsidered;
                     if (Now >= reopenAt) Open();
@@ -79,7 +85,7 @@ namespace Elts.Session
                 if (run == null && ShuttingDown) return FinishShutdown();
                 return true;
             }
-            catch (Exception error) when (error is IOException || error is ObjectDisposedException || error is UnauthorizedAccessException)
+            catch (Exception error) when (error is IOException || error is ObjectDisposedException || error is UnauthorizedAccessException || error is System.Net.Sockets.SocketException)
             {
                 Disconnect("Simulator transport fault");
                 return !ShuttingDown;
@@ -97,7 +103,7 @@ namespace Elts.Session
 
         private bool FinishShutdown()
         {
-            if (connected) Disconnect("Simulator stopped");
+            Disconnect("Simulator stopped");
             return false;
         }
 

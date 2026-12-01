@@ -12,7 +12,6 @@
     <Compile Include="../../unity/Assets/ELTS/Clock/SharedMonotonicClock.cs" Link="SharedMonotonicClock.cs" />
     <Compile Include="../../unity/Assets/ELTS/Elts/EltsLinkContracts.cs" Link="EltsLinkContracts.cs" />
     <Compile Include="../../unity/Assets/ELTS/Elts/SimulatedEltsLink.cs" Link="SimulatedEltsLink.cs" />
-    <Compile Include="../../unity/Assets/ELTS/Elts/TcpEltsLink.cs" Link="TcpEltsLink.cs" />
     <Reference Include="Newtonsoft.Json"><HintPath>$(NewtonsoftPath)</HintPath></Reference>
   </ItemGroup>
   <Target Name="RequireNewtonsoft" BeforeTargets="ResolveReferences">

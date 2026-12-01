@@ -1,6 +1,12 @@
 #nullable enable
 using System;
+using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
+using System.Net;
+using System.Net.Sockets;
+using System.Text;
+using System.Threading;
 using Elts.Clock;
 using Elts.EltsLink;
 
@@ -12,12 +18,32 @@ static class EltsLinkChecks
     private static EltsMessage Command(EltsMessageType type, long sequence, long ticks, EltsBlockContext? context = null, string? reason = null) =>
         EltsMessage.Command(type, sequence, ticks, applicationVersion: type == EltsMessageType.Hello ? "checks-v1" : null, blockContext: context, reason: reason);
 
-    private static void Main()
+    private static void Main(string[] args)
     {
+        if (args.Length == 3 && args[0] == "--interop") { InteropSmoke(args[1], int.Parse(args[2])); return; }
         CodecChecks();
         LifecycleAndSafetyFixtureChecks();
         BoundaryAndOffsetChecks();
+        TransportChecks();
         Console.WriteLine("PASS: " + passed + " DEV-10 synthetic ELTS-link checks");
+    }
+
+    /// <summary>
+    /// Optional bench smoke against a live turret listener (turret/elts_listener.py).
+    /// Software-level wire verification only; it establishes no physical claim.
+    /// </summary>
+    private static void InteropSmoke(string host, int port)
+    {
+        var clock = new SharedMonotonicClock();
+        using var link = new TcpEltsLink(clock, host, port, new EltsLinkTransportOptions());
+        True(link.Send(Command(EltsMessageType.Hello, 1, clock.Now.Ticks)).Type == EltsMessageType.Ack, "live HELLO is acknowledged");
+        True(link.Send(Command(EltsMessageType.Arm, 2, clock.Now.Ticks)).State == EltsLinkState.Armed, "live ARM enters Armed");
+        var startAck = link.Send(Command(EltsMessageType.Start, 3, clock.Now.Ticks, new EltsBlockContext("interop-smoke", "0", "WE_MT", 5 * TimeSpan.TicksPerSecond)));
+        True(startAck.State == EltsLinkState.Active && startAck.LedPermission == true && link.LedPermission, "live START reports wire permission");
+        True(link.Send(Command(EltsMessageType.Ping, 4, clock.Now.Ticks)).State == EltsLinkState.Active, "live PING heartbeat holds Active");
+        True(link.Send(Command(EltsMessageType.Stop, 5, clock.Now.Ticks, reason: "block_end")).LedPermission == false && !link.LedPermission, "live STOP de-permits");
+        True(link.Send(Command(EltsMessageType.Disarm, 6, clock.Now.Ticks)).State == EltsLinkState.Idle, "live DISARM returns to Idle");
+        Console.WriteLine("PASS: live interop smoke against tcp://" + host + ":" + port);
     }
 
     private static void CodecChecks()
@@ -106,5 +132,169 @@ static class EltsLinkChecks
         shortLink.Send(hello); shortLink.Send(Command(EltsMessageType.Arm, 2, 0));
         var expired = shortLink.Send(hello);
         True(expired.Type == EltsMessageType.Nack && expired.Error == "sequence_expired" && shortLink.State == EltsLinkState.Armed, "evicted old sequence cannot execute again");
+    }
+
+    /// <summary>Loopback TCP endpoint speaking the wire protocol through the same strict codec and fixture controller.</summary>
+    private sealed class LoopbackEndpoint : IDisposable
+    {
+        private readonly TcpListener listener;
+        private readonly Thread thread;
+        private readonly Func<string, IEnumerable<string>> handle;
+        private readonly Action? onAccept;
+        private volatile TcpClient? current;
+        public int Port { get; }
+        public LoopbackEndpoint(Func<string, IEnumerable<string>> handle, Action? onAccept = null)
+        {
+            this.handle = handle;
+            this.onAccept = onAccept;
+            listener = new TcpListener(IPAddress.Loopback, 0);
+            listener.Start();
+            Port = ((IPEndPoint)listener.LocalEndpoint).Port;
+            thread = new Thread(Run) { IsBackground = true };
+            thread.Start();
+        }
+        private void Run()
+        {
+            while (true)
+            {
+                TcpClient client;
+                try { client = listener.AcceptTcpClient(); }
+                catch (SocketException) { return; }
+                catch (ObjectDisposedException) { return; }
+                catch (InvalidOperationException) { return; }
+                current = client;
+                try { onAccept?.Invoke(); } catch { }
+                Serve(client);
+            }
+        }
+        private void Serve(TcpClient client)
+        {
+            try
+            {
+                using (client)
+                {
+                    var stream = client.GetStream();
+                    var pending = new List<byte>();
+                    var buffer = new byte[8192];
+                    while (true)
+                    {
+                        int count = stream.Read(buffer, 0, buffer.Length);
+                        if (count == 0) return;
+                        for (int i = 0; i < count; i++) pending.Add(buffer[i]);
+                        int end;
+                        while ((end = pending.IndexOf(0x0A)) >= 0)
+                        {
+                            string line = Encoding.UTF8.GetString(pending.GetRange(0, end + 1).ToArray());
+                            pending.RemoveRange(0, end + 1);
+                            foreach (string response in handle(line))
+                            {
+                                byte[] bytes = Encoding.UTF8.GetBytes(response);
+                                stream.Write(bytes, 0, bytes.Length);
+                            }
+                        }
+                    }
+                }
+            }
+            catch (IOException) { }
+            catch (SocketException) { }
+            catch (ObjectDisposedException) { }
+        }
+        public void DropClient() { try { current?.Close(); } catch { } }
+        public void Dispose() { DropClient(); try { listener.Stop(); } catch { } }
+    }
+
+    private static void TransportChecks()
+    {
+        Throws<ArgumentOutOfRangeException>(() => new EltsLinkTransportOptions(0, 1000), "connect timeout below bound is rejected");
+        Throws<ArgumentOutOfRangeException>(() => new TcpEltsLink(new ManualSharedClock(DateTimeOffset.UnixEpoch), "127.0.0.1", 0), "port zero is rejected");
+
+        var clock = new ManualSharedClock(DateTimeOffset.UnixEpoch);
+        var serverClock = new ManualSharedClock(DateTimeOffset.UnixEpoch);
+        var controller = new SimulatedEltsController(serverClock);
+        Func<string, IEnumerable<string>> fixture = line => new[] { EltsCodec.Encode(controller.Receive(EltsCodec.Decode(line))) };
+        // Like the turret listener, every accepted connection begins a new epoch.
+        using (var server = new LoopbackEndpoint(fixture, () => controller.SimulateReconnect()))
+        using (var link = new TcpEltsLink(clock, "127.0.0.1", server.Port, new EltsLinkTransportOptions(2000, 1000)))
+        {
+            True(link.State == EltsLinkState.Idle && !link.LedPermission, "TCP link starts Idle without permission");
+            var helloAck = link.Send(Command(EltsMessageType.Hello, 1, 0));
+            True(helloAck.Type == EltsMessageType.Ack && helloAck.State == EltsLinkState.Idle && link.State == EltsLinkState.Idle, "HELLO is answered over TCP");
+            True(link.Send(Command(EltsMessageType.Arm, 2, 0)).State == EltsLinkState.Armed && link.State == EltsLinkState.Armed && !link.LedPermission, "ARM over TCP enters Armed without permission");
+            var start = Command(EltsMessageType.Start, 3, 0, new EltsBlockContext("synthetic-p", "1", "WE_MT", TimeSpan.TicksPerSecond));
+            var startAck = link.Send(start);
+            True(startAck.Type == EltsMessageType.Ack && startAck.State == EltsLinkState.Active && startAck.LedPermission == true
+                && link.State == EltsLinkState.Active && link.LedPermission, "START over TCP reports Active permission from the wire");
+            var replay = link.Send(start);
+            True(replay.Fingerprint == startAck.Fingerprint, "same-sequence retry returns the endpoint's cached reply");
+            serverClock.Advance(TimeSpan.FromSeconds(3));
+            var pingAck = link.Send(Command(EltsMessageType.Ping, 4, 0));
+            True(pingAck.State == EltsLinkState.Armed && pingAck.LedPermission == false && link.State == EltsLinkState.Armed && !link.LedPermission,
+                "endpoint heartbeat lapse is observed from the wire, not assumed locally");
+            serverClock.Advance(TimeSpan.FromSeconds(1));
+            True(link.Send(Command(EltsMessageType.Disarm, 5, 0)).State == EltsLinkState.Idle && link.State == EltsLinkState.Idle, "DISARM over TCP returns to Idle");
+
+            link.Send(Command(EltsMessageType.Hello, 6, 0));
+            link.Send(Command(EltsMessageType.Arm, 7, 0));
+            link.Send(Command(EltsMessageType.Start, 8, 0, new EltsBlockContext("synthetic-p", "2", "WE_MT", TimeSpan.TicksPerSecond)));
+            server.DropClient();
+            Throws<IOException>(() => link.Send(Command(EltsMessageType.Ping, 9, 0)), "a dropped connection fails the next command");
+            True(link.State == EltsLinkState.Idle && !link.LedPermission, "a dropped connection fails closed: Idle without permission");
+            var reconnectAck = link.Send(Command(EltsMessageType.Hello, 10, 0));
+            True(reconnectAck.Type == EltsMessageType.Ack && reconnectAck.State == EltsLinkState.Idle && !link.LedPermission,
+                "the next command lazily reconnects into the endpoint's new epoch");
+        }
+
+        // Interleaved and asynchronous STATE notifications update the observed state.
+        var notifyClock = new ManualSharedClock(DateTimeOffset.UnixEpoch);
+        var notifyServerClock = new ManualSharedClock(DateTimeOffset.UnixEpoch);
+        var notifyController = new SimulatedEltsController(notifyServerClock);
+        using (var server = new LoopbackEndpoint(line =>
+        {
+            var reply = EltsCodec.Encode(notifyController.Receive(EltsCodec.Decode(line)));
+            if (line.Contains("\"PING\""))
+            {
+                var notice = EltsMessage.StateChanged(0, notifyServerClock.Now.Ticks, EltsLinkState.Active, true, false, "fixture_notice");
+                return new[] { EltsCodec.Encode(notice), reply };
+            }
+            if (line.Contains("\"STATUS\""))
+            {
+                var notice = EltsMessage.StateChanged(1, notifyServerClock.Now.Ticks, EltsLinkState.Armed, false, false, "duration_guard");
+                return new[] { reply, EltsCodec.Encode(notice) };
+            }
+            return new[] { reply };
+        }))
+        using (var link = new TcpEltsLink(notifyClock, "127.0.0.1", server.Port, new EltsLinkTransportOptions(2000, 1000)))
+        {
+            link.Send(Command(EltsMessageType.Hello, 1, 0));
+            link.Send(Command(EltsMessageType.Arm, 2, 0));
+            link.Send(Command(EltsMessageType.Start, 3, 0, new EltsBlockContext("synthetic-p", "1", "WE_MT", TimeSpan.TicksPerSecond)));
+            var pingAck = link.Send(Command(EltsMessageType.Ping, 4, 0));
+            True(pingAck.Type == EltsMessageType.Ack && pingAck.State == EltsLinkState.Active && link.LedPermission,
+                "an interleaved STATE before its ACK does not corrupt the reply match");
+            link.Send(Command(EltsMessageType.Status, 5, 0));
+            var watch = Stopwatch.StartNew();
+            while (link.State == EltsLinkState.Active && watch.Elapsed < TimeSpan.FromSeconds(5)) { link.Advance(); Thread.Sleep(5); }
+            True(link.State == EltsLinkState.Armed && !link.LedPermission, "Advance applies an asynchronous STATE de-permit");
+        }
+
+        // A silent endpoint bounds the wait; a mismatched reply fails closed.
+        using (var server = new LoopbackEndpoint(line => new string[0]))
+        using (var link = new TcpEltsLink(clock, "127.0.0.1", server.Port, new EltsLinkTransportOptions(1000, 300)))
+        {
+            var watch = Stopwatch.StartNew();
+            Throws<IOException>(() => link.Send(Command(EltsMessageType.Hello, 1, 0)), "a silent endpoint times the command out");
+            True(watch.Elapsed < TimeSpan.FromSeconds(10), "reply timeout is bounded");
+            True(link.State == EltsLinkState.Idle && !link.LedPermission, "a reply timeout fails closed");
+        }
+        using (var server = new LoopbackEndpoint(line =>
+        {
+            var command = EltsCodec.Decode(line);
+            return new[] { EltsCodec.Encode(EltsMessage.Ack(command.Sequence + 1, command.Type, 0, EltsLinkState.Idle, false)) };
+        }))
+        using (var link = new TcpEltsLink(clock, "127.0.0.1", server.Port, new EltsLinkTransportOptions(1000, 1000)))
+        {
+            Throws<IOException>(() => link.Send(Command(EltsMessageType.Hello, 1, 0)), "a reply naming another sequence is a protocol fault");
+            True(link.State == EltsLinkState.Idle && !link.LedPermission, "a protocol fault fails closed");
+        }
     }
 }

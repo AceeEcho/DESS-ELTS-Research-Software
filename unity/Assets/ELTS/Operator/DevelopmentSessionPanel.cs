@@ -45,7 +45,7 @@ namespace Elts.Operator
         private DevelopmentSessionAcquisition? acquisition;
         private ISharedClock? clock;
         private SessionEventSequence? sequence;
-        private MockEltsLink? mockLink;
+        private IEltsLink? eltsLink;
         private TrackerSender? trackerSimulation;
         private Task? trackerWorker;
         private string? trackerSimulatorPort;
@@ -96,8 +96,8 @@ namespace Elts.Operator
             neMode.choices = new List<string> { "Idle", "Armed" };
             neMode.value = "Idle";
             Bind("reconnectLink", () => Act(() => {
-                mockLink?.SimulateReconnect();
-                engine!.Abort("Operator simulated controller reconnect; explicit new attempt required.");
+                eltsLink?.SimulateReconnect();
+                engine!.Abort("Operator link reconnect; explicit new attempt required.");
             }));
             InitializeCalibrationControls();
             InitializeDashboard();
@@ -176,9 +176,9 @@ namespace Elts.Operator
                 recording=new SessionRecordingAdapter(dataRoot,provenance,limits);
                 if(!await recording.ReserveAndStartAsync(runId)) throw new IOException("Cannot create recording in "+dataRoot+": "+recording.LastStartError);
                 await SaveParticipantIdentityAsync();
-                mockLink = new MockEltsLink(new SimulatedEltsController(clock));
+                eltsLink = CreateConfiguredLink(config, clock);
                 var linkOptions = new SessionEltsLinkOptions(linkMode, applicationVersion:Application.version);
-                var sessionLink = new SessionEltsLinkAdapter(clock, sequence, recording, mockLink, linkOptions);
+                var sessionLink = new SessionEltsLinkAdapter(clock, sequence, recording, eltsLink, linkOptions);
                 engine=new SessionEngine(clock,sequence,plan,
                     new SessionTiming(SeparateAdministrator?stationPracticeSeconds:config.Session.PracticeDurationSeconds,
                         SeparateAdministrator?stationBreakSeconds:config.Session.BreakDurationSeconds,true),
@@ -204,6 +204,31 @@ namespace Elts.Operator
                 if(engine!=null) engine.Abort("Synthetic session setup failed.");
                 await CloseRecordingAsync();
                 throw;
+            }
+        }
+
+        /// <summary>
+        /// Builds the link the configured endpoint names. A TCP endpoint opens
+        /// the development transport to the turret listener; mock and null stay
+        /// in-process. No endpoint authorizes energizing hardware.
+        /// </summary>
+        private static IEltsLink CreateConfiguredLink(DevelopmentConfiguration config, ISharedClock clock)
+        {
+            switch (config.Machine.EltsEndpointKind)
+            {
+                case EltsEndpointKind.Tcp: return new TcpEltsLink(clock, config.Machine.EltsTcpHost, config.Machine.EltsTcpPort);
+                case EltsEndpointKind.Null: return new NullEltsLink(clock);
+                default: return new MockEltsLink(new SimulatedEltsController(clock));
+            }
+        }
+
+        private static string LinkDescription(DevelopmentConfiguration config)
+        {
+            switch (config.Machine.EltsEndpointKind)
+            {
+                case EltsEndpointKind.Tcp: return "Live controller link tcp://" + config.Machine.EltsTcpHost + ":" + config.Machine.EltsTcpPort + " (development transport; lifecycle commands only)";
+                case EltsEndpointKind.Null: return "Null controller link; no device connection";
+                default: return "In-process mock controller; no device connection";
             }
         }
 
@@ -252,6 +277,9 @@ namespace Elts.Operator
         private async Task CloseRecordingAsync()
         {
             desktop?.Detach();desktopSource=null;
+            // Drop the transport so a turret listener never holds permission or
+            // a connection from a closed recording. A later Send reconnects.
+            if(eltsLink is IDisposable disposableLink) disposableLink.Dispose();
             // The IMU file must be closed before the summary hashes the run folder's files.
             StopHeadImu(recording?.RunDirectory);
             if(acquisition != null) { await acquisition.StopAsync(); acquisition=null; }
@@ -330,7 +358,7 @@ namespace Elts.Operator
         {
             var config=view.Configuration;
             Label("configuration",config.Session.SessionId+" / "+config.Scenario.ScenarioId+"\nConfig "+config.EffectiveSha256.Substring(0,12)+" • 300 s blocks");
-            Label("selfCheck","Emulated: displays and SteamVR. In-process mock controller; no device connection. Observed: synthetic poses, config, disk and writer. Study unavailable.");
+            Label("selfCheck","Emulated: displays and SteamVR. "+LinkDescription(config)+". Observed: synthetic poses, config, disk and writer. Study unavailable.");
             Label("recording",recording?.RunDirectory??"No recording open");
             Label("state",engine?.State.ToString()??"Idle");
             Label("countdown",engine==null?"No block running":(engine.CurrentCondition??"All conditions finished")+" • "+engine.RemainingSeconds.ToString("F1")+" s");
@@ -351,8 +379,8 @@ namespace Elts.Operator
             root.Q<Button>("syncMarker").SetEnabled(!IsBusy && engine!=null && !closing);
             root.Q<DropdownField>("neLinkMode").SetEnabled(!IsBusy && (engine==null || closing));
             root.Q<Button>("reconnectLink").SetEnabled(!IsBusy && engine!=null && !closing);
-            Label("linkStatus", "Mock controller: " + (mockLink?.State.ToString()??"not created") +
-                " • simulated permission " + (mockLink?.LedPermission==true?"true":"false") + ". D-10 pending." +
+            Label("linkStatus", "ELTS link " + config.Machine.EltsEndpoint + ": " + (eltsLink?.State.ToString()??"not created") +
+                " • permission " + (eltsLink?.LedPermission==true?"true":"false") + ". D-10 pending." +
                 (trackerSimulation == null ? "" : "\n"+trackerSimulation.Status));
             RefreshCalibrationControls();
             dashboard?.Refresh();

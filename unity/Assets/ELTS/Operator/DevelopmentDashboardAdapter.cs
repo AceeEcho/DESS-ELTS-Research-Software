@@ -66,7 +66,7 @@ namespace Elts.Operator
                 DiskFreeGb=diskFreeBytes/(double)(1024L*1024*1024),
                 DroppedSamples=recording?.DroppedSampleCount??0,
                 RunDirectory=recording?.RunDirectory??"", Condition=engine?.CurrentCondition??"",
-                ControllerState=mockLink?.State.ToString()??"Not created"
+                ControllerState=eltsLink?.State.ToString()??"Not created"
             };
         }
     }

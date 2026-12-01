@@ -1,6 +1,6 @@
 # ELTS development link module
 
-This module is a development-only, pure-C# boundary for `DEV-10.S001`. It provides a strict newline-delimited JSON codec, `IEltsLink`, a `NullEltsLink`, and a `MockEltsLink` backed by a `SimulatedEltsController`. The only modelled output is the controller's in-memory `LedPermission` Boolean. It has no serial, UDP, MQTT, network, device, process, GPIO, servo, camera, light, or physical E-stop access.
+This module is a development-only boundary for `DEV-10.S001`. It provides a strict newline-delimited JSON codec, `IEltsLink`, a `NullEltsLink`, a `MockEltsLink` backed by a `SimulatedEltsController`, and a `TcpEltsLink` that carries the same protocol over a live TCP socket to the turret listener in [`turret/`](../../../turret/README.md). The session selects the implementation from the `eltsEndpoint` machine setting: `mock://elts` (default) and `null://elts` stay in process; `tcp://host:port` opens the development transport. The only modelled output is the controller's in-memory `LedPermission` Boolean. It has no serial, UDP, MQTT, device, process, GPIO, servo, camera, light, or physical E-stop access; the TCP transport reaches only the configured endpoint and speaks lifecycle commands.
 
 The fixture protocol version is `development-synthetic-v1`, documented by [`../../schemas/protocol/elts-development-synthetic-v1.schema.json`](../../../schemas/protocol/elts-development-synthetic-v1.schema.json). Its command concepts and required content come from the specification section 11 message table: `HELLO`, `ARM`, `DISARM`, `START`, `STOP`, `PING`, `STATUS`, `ACK`, `NACK`, and `STATE`. The lower-camel field spellings and integer `*MonotonicTicks` representation are explicit fixture conventions, not a claim about the existing controller. Tick values are nonnegative `TimeSpan` ticks (100 ns) measured by the local endpoint's monotonic clock. They are never UTC and do not decide cross-device synchronization.
 
@@ -16,22 +16,36 @@ Run the deterministic development checks with a Unity-compatible Newtonsoft DLL 
 dotnet run --project tools/runtime-tests/EltsLinkChecks.csproj -p:NewtonsoftPath="C:\Program Files\Unity\Hub\Editor\6000.3.23f1\Editor\Data\Managed\Newtonsoft.Json.dll"
 ```
 
-The checks validate codec strictness, lifecycle and ACK semantics, duplicate replay/conflict handling, reconnect behavior, heartbeat and maximum-duration fixture exits, simulated E-stop latching, prohibited command fields, the null-link boundary, and raw clock-offset math. They cannot prove controller compatibility, a transport, safety behavior, physical E-stop operation, actual stimulus onset, or hardware timing. Those remain deferred to D-03, D-10, D-13, the ELTS code owner, and bench testing.
+The checks validate codec strictness, lifecycle and ACK semantics, duplicate replay/conflict handling, reconnect behavior, heartbeat and maximum-duration fixture exits, simulated E-stop latching, prohibited command fields, the null-link boundary, raw clock-offset math, and the TCP transport against a loopback endpoint (lifecycle, replay, heartbeat lapse, asynchronous STATE, disconnect and reconnect fail-closed, reply timeout, sequence mismatch). They cannot prove controller compatibility, safety behavior, physical E-stop operation, actual stimulus onset, or hardware timing. Those remain deferred to D-03, D-10, D-13, the ELTS code owner, and bench testing.
+
+An optional bench smoke drives a live listener over the wire; it is software-level verification only:
+
+```text
+py -3 turret/elts_listener.py --host 127.0.0.1 --port 5055
+dotnet run --project tools/runtime-tests/EltsLinkChecks.csproj -p:NewtonsoftPath="..." -- --interop 127.0.0.1 5055
+```
 
 ## Controller (Jetson) boundary
 
-`DEV-10` supplies only this C# fixture protocol and the simulated controller. The
-repository contains no Jetson listener, process wrapper, GPIO access, network or
-serial adapter, LED control, E-stop control, or copy of the existing ELTS controller.
+`DEV-10` supplies the C# fixture protocol, the simulated controller, the
+`TcpEltsLink` development transport, and a development listener for the turret
+controller: [`turret/elts_listener.py`](../../../turret/README.md), a stdlib-only
+Python service that speaks this protocol over TCP with the same state machine,
+replay cache, sequence watermark, and NACK codes as the fixture. The repository
+still contains no GPIO access, serial adapter, LED control, E-stop control, or
+copy of the existing ELTS controller, and the listener's default permission
+output drives no hardware.
 
 The fixture schema is [`elts-development-synthetic-v1.schema.json`](../../../schemas/protocol/elts-development-synthetic-v1.schema.json).
 It follows the concepts in specification section 11, but its explicit field names,
 `development-synthetic-v1` version, and TimeSpan-tick representation are development
-conventions. It is **not** asserted compatible with the built controller.
+conventions. It is **not** asserted compatible with the built controller. The TCP
+transport is a development default, not the approved D-03 selection.
 
-Before a real wrapper can be built, the ELTS code owner must provide the controller
-source or reviewed wire contract, the actual LED-permission feedback point, and the
-selected D-03 transport. D-10 must select study behavior for NE blocks, and
-investigators must decide D-13 before a real exposure/max-on-time implementation.
-Physical link timing, shutdown, E-stop, and light behavior require the unavailable
-test equipment and bench evidence.
+Before this link may energize anything, the ELTS code owner must provide the
+controller source or reviewed wire contract and the actual LED-permission
+feedback point, and D-03 must confirm the transport. D-10 must select study
+behavior for NE blocks, and investigators must decide D-13 before a real
+exposure/max-on-time implementation. Physical link timing, shutdown, E-stop,
+and light behavior require the unavailable test equipment and bench evidence;
+passing the software checks above is not physical validation.

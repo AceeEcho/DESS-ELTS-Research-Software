@@ -316,12 +316,22 @@ namespace Elts.Config
         }
     }
 
+    /// <summary>
+    /// Where the session's ELTS link sends lifecycle commands. Mock and Null
+    /// never leave the process; Tcp opens a development socket to the turret
+    /// listener. No kind authorizes energizing hardware.
+    /// </summary>
+    public enum EltsEndpointKind { Mock, Null, Tcp }
+
     public sealed class MachineConfiguration
     {
         public int ParticipantDisplayIndex { get; }
         public int OperatorDisplayIndex { get; }
         public string DataRoot { get; }
         public string EltsEndpoint { get; }
+        public EltsEndpointKind EltsEndpointKind { get; }
+        public string EltsTcpHost { get; } = "";
+        public int EltsTcpPort { get; }
         public string WeaponTriggerSerial { get; }
         /// <summary>
         /// Keep recordings in the full project clone across Editor runs and rebuilt players.
@@ -366,7 +376,42 @@ namespace Elts.Config
                     || Regex.IsMatch(p, "^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\\.|$)", RegexOptions.IgnoreCase)))
                 JsonContract.Fail("data root must be a portable relative directory without traversal or reserved names");
             EltsEndpoint = (string)value["eltsEndpoint"];
-            if (EltsEndpoint != "mock://elts" && EltsEndpoint != "null://elts") JsonContract.Fail("physical output is not enabled in development");
+            if (EltsEndpoint == "mock://elts") EltsEndpointKind = EltsEndpointKind.Mock;
+            else if (EltsEndpoint == "null://elts") EltsEndpointKind = EltsEndpointKind.Null;
+            else if (TryParseTcpEndpoint(EltsEndpoint, out string host, out int port))
+            {
+                EltsEndpointKind = EltsEndpointKind.Tcp;
+                EltsTcpHost = host;
+                EltsTcpPort = port;
+            }
+            else JsonContract.Fail("eltsEndpoint must be mock://elts, null://elts, or a development tcp://host:port endpoint");
+        }
+
+        // The development transport speaks lifecycle commands only; accepting a
+        // TCP endpoint here does not enable poses, turret angles or LED commands.
+        private static bool TryParseTcpEndpoint(string endpoint, out string host, out int port)
+        {
+            host = "";
+            port = 0;
+            var match = Regex.Match(endpoint, "^tcp://(?<host>[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?):(?<port>[0-9]{1,5})$", RegexOptions.CultureInvariant);
+            if (!match.Success || !int.TryParse(match.Groups["port"].Value, out port) || port < 1 || port > 65535) return false;
+            host = match.Groups["host"].Value;
+            string[] labels = host.Split('.');
+            bool ipv4 = labels.Length == 4;
+            foreach (string label in labels)
+            {
+                if (label.Length < 1 || label.Length > 63 || label.StartsWith("-", StringComparison.Ordinal) || label.EndsWith("-", StringComparison.Ordinal)) return false;
+                bool digitsOnly = true;
+                foreach (char c in label)
+                {
+                    if (c >= '0' && c <= '9') continue;
+                    if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == '-') digitsOnly = false;
+                    else return false;
+                }
+                // Numeric labels are valid only as canonical IPv4 octets.
+                if (digitsOnly && (!ipv4 || (label.Length > 1 && label[0] == '0') || int.Parse(label) > 255)) return false;
+            }
+            return true;
         }
     }
 }

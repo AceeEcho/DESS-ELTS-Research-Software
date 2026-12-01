@@ -94,6 +94,7 @@ internal static class ConfigChecks
         Assert(config.Runtime.SampleRateHz == 250, "configured sample frequency");
         Assert(config.Session.BlockDurationSeconds == 300 && config.Session.ConditionOrder.Count == 4, "fixed-duration development session");
         Assert(config.SourceRawSha256.Count == 6, "raw source provenance retained");
+        Assert(config.Machine.EltsEndpointKind == EltsEndpointKind.Mock, "default endpoint remains the in-process mock");
         Reject(config.RequireStudyReadiness, "synthetic configuration cannot enable study mode");
 
         string temporary = Path.Combine(Path.GetTempPath(), "ELTS configuration checks " + Guid.NewGuid().ToString("N"));
@@ -128,7 +129,15 @@ internal static class ConfigChecks
                 v => v["machine"]["dataRoot"] = "../escape",
                 v => v["machine"]["dataRoot"] = "C:/escape",
                 v => v["machine"]["dataRoot"] = "data/NUL.txt",
-                v => v["machine"]["eltsEndpoint"] = "tcp://hardware:1234",
+                v => v["machine"]["eltsEndpoint"] = "tcp://hardware",
+                v => v["machine"]["eltsEndpoint"] = "tcp://hardware:0",
+                v => v["machine"]["eltsEndpoint"] = "tcp://hardware:65536",
+                v => v["machine"]["eltsEndpoint"] = "tcp://user@hardware:5050",
+                v => v["machine"]["eltsEndpoint"] = "tcp://hardware:5050/path",
+                v => v["machine"]["eltsEndpoint"] = "tcp://192.168.1.256:5050",
+                v => v["machine"]["eltsEndpoint"] = "tcp://192.168.1:5050",
+                v => v["machine"]["eltsEndpoint"] = "tcp://-bad-host:5050",
+                v => v["machine"]["eltsEndpoint"] = "https://hardware:5050",
                 v => v["machine"]["participantDisplayIndex"] = v["machine"]["operatorDisplayIndex"]
             };
             for (int i = 0; i < invalid.Length; i++)
@@ -138,6 +147,17 @@ internal static class ConfigChecks
                 MutateEffective(directory, invalid[i]);
                 Reject(() => DevelopmentConfiguration.LoadDirectory(directory), "invalid configuration " + i + " rejected after valid rehash");
             }
+            string live = Path.Combine(temporary, "live endpoint"); Copy(source, live);
+            MutateEffective(live, v => v["machine"]["eltsEndpoint"] = "tcp://192.168.1.20:5050");
+            var liveConfig = DevelopmentConfiguration.LoadDirectory(live);
+            Assert(liveConfig.Machine.EltsEndpointKind == EltsEndpointKind.Tcp && liveConfig.Machine.EltsTcpHost == "192.168.1.20"
+                && liveConfig.Machine.EltsTcpPort == 5050, "IPv4 tcp endpoint accepted and parsed");
+            MutateEffective(live, v => v["machine"]["eltsEndpoint"] = "tcp://turret-controller.local:5050");
+            liveConfig = DevelopmentConfiguration.LoadDirectory(live);
+            Assert(liveConfig.Machine.EltsEndpointKind == EltsEndpointKind.Tcp && liveConfig.Machine.EltsTcpHost == "turret-controller.local"
+                && liveConfig.Machine.EltsTcpPort == 5050, "DNS tcp endpoint accepted and parsed");
+            MutateEffective(live, v => v["machine"]["eltsEndpoint"] = "null://elts");
+            Assert(DevelopmentConfiguration.LoadDirectory(live).Machine.EltsEndpointKind == EltsEndpointKind.Null, "null endpoint accepted");
             string corrupt = Path.Combine(temporary, "corrupt"); Copy(source, corrupt);
             File.AppendAllText(Path.Combine(corrupt, "effective-config.json"), " ");
             Reject(() => DevelopmentConfiguration.LoadDirectory(corrupt), "effective byte corruption rejected");

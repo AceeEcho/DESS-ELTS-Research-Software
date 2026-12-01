@@ -71,6 +71,7 @@ def run():
     ]
     for folder in ("validation", "config", "bootstrap", "dependencies", "build", "logging", "data", "diagnostics"):
         commands.append(["-m", "unittest", "discover", "-s", "tools/" + folder, "-p", "test_*.py"])
+    commands.append(["-m", "unittest", "discover", "-s", "turret", "-p", "test_*.py"])
     for args in commands:
         subprocess.run([sys.executable, "-X", "utf8", *args], cwd=ROOT, check=True)
 

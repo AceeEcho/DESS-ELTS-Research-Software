@@ -82,7 +82,7 @@ namespace Elts.Operator
                 new { name="Configuration",status="Ready",detail="Loaded and validated: "+view.Configuration.EffectiveSha256.Substring(0,12) },
                 new { name="Calibration",status=calibration.State==CalibrationWizardState.Accepted?"Ready":"Waiting",
                     detail=calibration.State==CalibrationWizardState.Accepted?"Calibration saved.":"Complete the calibration steps inside the participant walkthrough." },
-                new { name="Devices and displays",status="Emulated",detail="Controller: "+(mockLink?.State.ToString()??"not created")+". Display and SteamVR readiness are emulated; physical study readiness is unavailable." }
+                new { name="Devices and displays",status="Emulated",detail="Controller: "+(eltsLink?.State.ToString()??"not created")+". Display and SteamVR readiness are emulated; physical study readiness is unavailable." }
             };
         }
 

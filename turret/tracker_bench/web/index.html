@@ -52,17 +52,10 @@
             <option value="WE_MT">WE_MT</option>
           </select>
           <label class="check"><input id="isolated" type="checkbox"> Apparatus outputs are isolated</label>
-          <div class="command-grid">
-            <button type="button" id="hello" class="secondary" aria-keyshortcuts="1" disabled>HELLO <kbd aria-hidden="true">1</kbd></button>
-            <button type="button" id="start" class="primary" aria-keyshortcuts="2" disabled>START <kbd aria-hidden="true">2</kbd></button>
-            <button type="button" id="heartbeat" class="secondary" aria-keyshortcuts="3" disabled>HEARTBEAT <kbd aria-hidden="true">3</kbd></button>
-            <button type="button" id="stop" class="stop" aria-keyshortcuts="4" disabled>STOP <kbd aria-hidden="true">4</kbd></button>
-          </div>
-          <p class="hint">Each press sends one command. Use keys 1–4 to send quickly.</p>
-          <div class="window">
-            <p id="window-label">Send HELLO to request a 750 ms grant.</p>
-            <progress id="window-progress" max="1000" value="0" aria-label="Estimated time remaining" hidden></progress>
-          </div>
+          <label for="command">Command</label>
+          <input id="command" placeholder="start, heartbeat, stop" aria-describedby="command-note"
+                 autocomplete="off" autocapitalize="none" spellcheck="false" maxlength="16" disabled>
+          <p id="command-note" class="hint">Type a command and press Enter. START requests its grant automatically.</p>
         </fieldset>
         <p id="error" role="alert" hidden></p>
       </form>
@@ -85,7 +78,7 @@
         </div>
         <button type="button" id="download" class="secondary" disabled>Save JSON</button>
       </div>
-      <p id="empty" class="empty">No messages yet. Connect, then send HELLO.</p>
+      <p id="empty" class="empty">No messages yet. Connect, then type a command.</p>
       <ol id="trace" class="trace"></ol>
     </section>
   </main>

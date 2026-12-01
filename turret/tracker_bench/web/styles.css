@@ -74,25 +74,7 @@ select, input:not([type="checkbox"]) {
 .port-row, .actions, .trace-head { display: flex; gap: .5rem; align-items: center; }
 .port-row select { min-width: 0; }
 .actions { margin-top: 1rem; flex-wrap: wrap; }
-.command-grid { display: grid; grid-template-columns: 1fr 1fr; gap: .5rem; margin-top: .8rem; }
-.command-grid button { display: flex; align-items: center; justify-content: space-between; gap: .3rem; }
-kbd {
-  font: inherit;
-  padding: .05rem .3rem;
-  border: 1px solid currentColor;
-  border-radius: .22rem;
-}
-.window {
-  margin-top: .8rem;
-  padding: .65rem .7rem;
-  background: #f4f8f7;
-  border: 1px solid var(--border);
-  border-radius: .38rem;
-  color: var(--muted);
-  font-size: .85rem;
-  font-variant-numeric: tabular-nums;
-}
-.window progress { display: block; width: 100%; height: .45rem; margin-top: .45rem; accent-color: var(--accent); }
+#command { font-family: "Cascadia Mono", Consolas, monospace; }
 button {
   cursor: pointer;
   padding: .4rem .7rem;
@@ -103,7 +85,6 @@ button {
 }
 .primary { background: var(--accent); color: white; border-color: var(--accent); }
 .secondary { background: #f4f8f7; color: var(--text); }
-.stop { color: var(--danger); background: var(--danger-light); border-color: #e9acb5; }
 button:not(:disabled):hover { filter: brightness(.93); }
 button:disabled { cursor: default; opacity: .53; }
 .hint { color: var(--muted); font-size: .85rem; margin-top: .4rem; }

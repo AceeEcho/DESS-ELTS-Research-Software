@@ -13,8 +13,9 @@ does not require Unity or the ELTS station application.
    needs internet access if Python or pySerial needs installing.
 3. Select **USB serial** and choose the detected Jetson COM port, or select
    **TCP** and enter the receiver's hostname and port. Select **Connect**.
-4. Send the commands individually using the buttons or keys **1–4**. Choose
-   a WE condition and isolate the apparatus outputs before sending **START**.
+4. Type `start`, `heartbeat`, `stop`, or `hello` in **Command** and press
+   **Enter**. Choose a WE condition and isolate the apparatus outputs before
+   sending `start`.
 
 The connection goes directly to the selected receiver. The Jetson must be
 running a Tracker v1 receiver on that connection. The bench does not start a
@@ -22,16 +23,15 @@ simulator or install a receiver.
 
 | Action | Exchange | Result |
 | --- | --- | --- |
-| HELLO (1) | `HELLO` | Sends a fresh run ID and checks for an `IDLE` ACK with an epoch. |
-| START (2) | `START` | Sends the selected WE condition using the acknowledged epoch and checks for `ACTIVE`. |
-| HEARTBEAT (3) | `HEARTBEAT` | Sends one heartbeat and checks for `ACTIVE`. |
-| STOP (4) | `STOP` | Requests that the receiver retire the run and checks for `IDLE`. |
+| `hello` | `HELLO` | Checks for an `IDLE` ACK with a new run and epoch. |
+| `start` | `HELLO`, then `START` | Requests a fresh grant and sends the selected WE condition immediately. |
+| `heartbeat` | `HEARTBEAT` | Sends one heartbeat. The receiver checks whether the run is active. |
+| `stop` | `STOP` | Checks for `IDLE`. If the receiver reports `STALE`, the bench requests a fresh grant and sends STOP again to confirm IDLE. |
 | Save JSON | None | Downloads the command and reply trace, including measured reply times on this PC. |
 
-Tracker v1 grants 750 ms between HELLO and START. START and each accepted
-HEARTBEAT give a one-second lease. The dashboard shows the estimated time
-remaining. Use HELLO for a fresh run after expiry. Connect and Disconnect
-only open and close the connection. Every command press sends one frame.
+The bench handles the HELLO-to-START window for you. The Jetson still applies
+its own heartbeat lease. Once it expires, `heartbeat` can return `STALE`.
+Connect and Disconnect only open and close the connection.
 
 A verified ACK has a matching command, run ID, sequence, epoch, and expected
 state. An ACK verifies the message exchange. Physical output and timing require

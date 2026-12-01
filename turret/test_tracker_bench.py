@@ -26,7 +26,7 @@ class BenchChecks(unittest.TestCase):
                              "cmd": "HELLO", "state": "IDLE"}.items():
             self.assertIsNone(exchange.match_reply("START", dict(valid, **{field: wrong})))
 
-    def test_tcp_sends_only_the_requested_command_and_keeps_the_epoch(self):
+    def test_typed_start_refreshes_an_expired_grant_and_stop_confirms_idle(self):
         with socket.create_server(("127.0.0.1", 0)) as listener:
             listener.settimeout(3)
             bench = Bench()
@@ -42,29 +42,32 @@ class BenchChecks(unittest.TestCase):
             bench.connect(settings_for({"transport": "tcp", "host": "127.0.0.1", "port": listener.getsockname()[1]}))
             try:
                 self.assertEqual(bench.status()["events"], [])
-                expected = []
-                for command, state in (("HELLO", "granted"), ("START", "active"),
-                                       ("HEARTBEAT", "active"), ("STOP", "idle")):
-                    bench.send_command({"command": command, "condition": "WE_MT", "outputsIsolated": True})
-                    result = bench.status()
-                    self.assertEqual(result["phase"], "passed", result["message"])
-                    self.assertEqual(result["session"], state)
-                    expected.append(command)
-                    sent = [event["frame"] for event in result["events"] if event["direction"] == "TX"]
-                    self.assertEqual([frame["type"] for frame in sent], expected)
-                    self.assertEqual(len({frame["run"] for frame in sent}), 1)
-                    if command == "START":
-                        time.sleep(.3)
-                        self.assertEqual(bench.status()["events"], result["events"], "No automatic heartbeat")
-                self.assertEqual([frame["seq"] for frame in sent], [0, 1, 2, 3])
-                self.assertEqual(len({frame["epoch"] for frame in sent[1:]}), 1)
-
                 bench.send_command({"command": "HELLO"})
-                now[0] += 1
-                bench.send_command({"command": "START", "condition": "WE_FT", "outputsIsolated": True})
+                now[0] += 5
+                bench.send_command({"command": "START", "condition": "WE_MT", "outputsIsolated": True})
+                started = bench.status()
+                self.assertEqual(started["session"], "active", started["message"])
+                self.assertEqual(started["phase"], "passed", started["message"])
+                time.sleep(.3)
+                self.assertEqual(bench.status()["events"], started["events"], "No automatic heartbeat")
+
+                bench.send_command({"command": "HEARTBEAT"})
+                self.assertEqual(bench.status()["phase"], "passed")
+                now[0] += 5
+                bench.send_command({"command": "HEARTBEAT"})
                 self.assertEqual(bench.status()["phase"], "failed")
-                self.assertIn("STALE", bench.status()["message"])
                 self.assertEqual(bench.status()["events"][-1]["frame"]["code"], "STALE")
+                bench.send_command({"command": "STOP"})
+                result = bench.status()
+                self.assertEqual(result["phase"], "passed", result["message"])
+                self.assertEqual(result["session"], "idle")
+                self.assertEqual(result["events"][-1]["frame"]["state"], "IDLE")
+
+                sent = [event["frame"] for event in result["events"] if event["direction"] == "TX"]
+                self.assertEqual([frame["type"] for frame in sent],
+                                 ["HELLO", "HELLO", "START", "HEARTBEAT", "HEARTBEAT", "STOP", "HELLO", "STOP"])
+                self.assertEqual([frame["seq"] for frame in sent], [0, 0, 1, 2, 3, 4, 0, 1])
+                self.assertEqual(len({frame["epoch"] for frame in sent[2:6]}), 1)
             finally:
                 bench.disconnect()
                 worker.join(timeout=2)

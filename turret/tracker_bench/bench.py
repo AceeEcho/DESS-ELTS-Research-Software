@@ -14,9 +14,7 @@ import threading
 import time
 import webbrowser
 
-from turret.elts_listener import (
-    FrameReader, GRANT_SECONDS, LEASE_SECONDS, json_bytes, reject_constant, unique_fields, valid_id, valid_seq,
-)
+from turret.elts_listener import FrameReader, json_bytes, reject_constant, unique_fields, valid_id, valid_seq
 
 
 JETSON_USB_ID = (0x0955, 0x7020)
@@ -28,6 +26,12 @@ WEB_ROOT = Path(__file__).with_name("web")
 
 class BenchError(Exception):
     pass
+
+
+class ReceiverRejected(BenchError):
+    def __init__(self, command, code):
+        super().__init__(f"{command} was rejected by the receiver ({code}).")
+        self.code = code
 
 
 def jetson_ports():
@@ -126,11 +130,11 @@ class TrackerExchange:
                 self.record("RX", result or "Ignored reply",
                             reply if reply is not None else self.display_raw(raw), round(elapsed, 1))
                 if result == "Rejected":
-                    raise BenchError(f"{kind} was rejected by the receiver ({reply['code']}).")
+                    raise ReceiverRejected(kind, reply["code"])
                 if result == "Verified ACK":
                     if kind == "HELLO":
                         self.epoch = reply["epoch"]
-                    return started
+                    return
         raise BenchError(f"{kind} did not receive a matching ACK within {ACK_SECONDS * 1000:.0f} ms.")
 
     @staticmethod
@@ -171,7 +175,6 @@ class Bench:
         self.io = None
         self.exchange = None
         self.session = "idle"
-        self.deadline = None
         self.events = deque(maxlen=120)
         self.phase = "ready"
         self.message = "Choose the Jetson connection and connect."
@@ -179,9 +182,8 @@ class Bench:
 
     def status(self):
         with self.lock:
-            remaining = None if self.deadline is None else max(0, round((self.deadline - time.monotonic()) * 1000))
             return {"phase": self.phase, "message": self.message, "endpoint": self.endpoint,
-                    "session": self.session, "remainingMs": remaining, "events": list(self.events)}
+                    "session": self.session, "events": list(self.events)}
 
     def record(self, direction, label, frame, elapsed=None):
         with self.lock:
@@ -201,7 +203,7 @@ class Bench:
             self.events.clear()
             self.endpoint = settings
             self.phase = "ready"
-            self.message = "Connection open. Send HELLO."
+            self.message = "Connection open. Type a command and press Enter."
 
     def disconnect(self):
         with self.lock:
@@ -210,7 +212,7 @@ class Bench:
             self.message = "Connection closed."
 
     def close_link(self):
-        self.io = self.endpoint = self.exchange = self.deadline = None
+        self.io = self.endpoint = self.exchange = None
         self.session = "idle"
         self.connection.close()
 
@@ -228,15 +230,8 @@ class Bench:
         with self.lock:
             if self.io is None:
                 raise BenchError("Connect to the receiver first.")
-            if kind == "START" and self.session != "granted":
-                raise BenchError("Send HELLO and verify its ACK before START.")
-            if kind == "HEARTBEAT" and self.session != "active":
-                raise BenchError("Verify a START ACK before sending HEARTBEAT.")
-            if kind == "STOP" and self.session == "idle":
-                raise BenchError("Send HELLO for a run before sending STOP.")
-            exchange = TrackerExchange(*self.io, self.record) if kind == "HELLO" else self.exchange
             try:
-                sent = exchange.command(kind, condition)
+                self.exchange_command(kind, condition)
             except OSError as error:
                 self.close_link()
                 self.phase = "failed"
@@ -245,21 +240,41 @@ class Bench:
             except BenchError as error:
                 if kind != "HELLO":
                     self.session = "uncertain"
-                    self.deadline = None
                 self.phase = "failed"
                 self.message = str(error)
                 return
-            self.exchange = exchange
             self.phase = "passed"
             if kind == "HELLO":
-                self.session, self.deadline = "granted", sent + GRANT_SECONDS
                 self.message = "HELLO acknowledged. Receiver reports IDLE and granted a run."
             elif kind == "STOP":
-                self.session, self.deadline = "idle", None
+                self.session = "idle"
                 self.message = "STOP acknowledged. Receiver reports IDLE."
             else:
-                self.session, self.deadline = "active", sent + LEASE_SECONDS
+                self.session = "active"
                 self.message = f"{kind} acknowledged. Receiver reports ACTIVE."
+
+    def open_grant(self):
+        exchange = TrackerExchange(*self.io, self.record)
+        exchange.command("HELLO")
+        self.exchange = exchange
+        self.session = "granted"
+
+    def exchange_command(self, kind, condition):
+        if kind in ("HELLO", "START") or self.exchange is None:
+            # Negotiate immediately before START so the operator never has to
+            # type a command during the receiver's short grant window.
+            self.open_grant()
+        if kind == "HELLO":
+            return
+        try:
+            self.exchange.command(kind, condition)
+        except ReceiverRejected as error:
+            if kind != "STOP" or error.code != "STALE":
+                raise
+            # An expired run cannot acknowledge STOP. Get a new idle grant
+            # and retire it to confirm IDLE through the normal protocol.
+            self.open_grant()
+            self.exchange.command("STOP")
 
 
 class DashboardHandler(BaseHTTPRequestHandler):

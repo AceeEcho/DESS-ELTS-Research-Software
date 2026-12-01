@@ -7,13 +7,13 @@ const tcpHost = byId("tcp-host");
 const tcpPort = byId("tcp-port");
 const isolated = byId("isolated");
 const trace = byId("trace");
-const commands = ["hello", "start", "heartbeat", "stop"];
-let current = { phase: "ready", session: "idle", endpoint: null, events: [] };
+const commandInput = byId("command");
+const commands = new Set(["hello", "start", "heartbeat", "stop"]);
+let current = { phase: "ready", endpoint: null, events: [] };
 let traceKey = "";
 let submitting = false;
 let polling = false;
 let requestVersion = 0;
-let windowDeadline = 0;
 
 async function request(path, body) {
   const options = body === undefined ? {} : {
@@ -41,31 +41,9 @@ function updateControls() {
   byId("connection-fields").disabled = connected || submitting;
   byId("connect").disabled = connected || submitting || !endpointReady;
   byId("disconnect").disabled = !connected || submitting;
-  byId("hello").disabled = !connected || submitting;
-  byId("start").disabled = !connected || submitting || current.session !== "granted" || !isolated.checked;
-  byId("heartbeat").disabled = !connected || submitting || current.session !== "active";
-  byId("stop").disabled = !connected || submitting || current.session === "idle";
+  commandInput.disabled = !connected;
+  commandInput.readOnly = submitting;
   byId("download").disabled = current.events.length === 0;
-}
-
-function renderWindow() {
-  const label = byId("window-label");
-  const progress = byId("window-progress");
-  const grant = current.session === "granted";
-  const labelText = grant ? "grant" : "lease";
-  const timed = grant || current.session === "active";
-  const remaining = Math.max(0, Math.round(windowDeadline - performance.now()));
-  progress.hidden = !timed;
-  if (timed) {
-    progress.max = grant ? 750 : 1000;
-    progress.value = remaining;
-    label.textContent = remaining > 0 ? "Estimated " + labelText + ": " + remaining + " ms left"
-      : "Estimated " + labelText + " expired. Send HELLO for a fresh run.";
-  } else if (current.session === "uncertain") {
-    label.textContent = "Receiver state unconfirmed. You can send STOP.";
-  } else {
-    label.textContent = "Send HELLO to request a 750 ms grant.";
-  }
 }
 
 async function refreshPorts() {
@@ -122,7 +100,6 @@ function render(status) {
       usbPort.value = endpoint.port;
     }
   }
-  windowDeadline = performance.now() + (status.remainingMs ?? 0);
   const phase = byId("phase");
   if (phase.dataset.phase !== status.phase) {
     phase.dataset.phase = status.phase;
@@ -138,7 +115,6 @@ function render(status) {
     traceKey = nextTrace;
   }
   updateControls();
-  renderWindow();
 }
 
 async function submit(path, body) {
@@ -156,7 +132,7 @@ async function submit(path, body) {
   }
 }
 
-function connect() {
+async function connect() {
   const body = { transport: transport.value };
   if (body.transport === "usb") {
     body.port = usbPort.value;
@@ -164,13 +140,20 @@ function connect() {
     body.host = tcpHost.value.trim();
     body.port = Number(tcpPort.value);
   }
-  submit("/api/connect", body);
+  await submit("/api/connect", body);
+  if (!commandInput.disabled) commandInput.focus();
 }
 
-function send(command) {
-  if (byId(command).disabled) return;
-  submit("/api/command", { command: command.toUpperCase(), condition: byId("condition").value,
+async function send() {
+  if (submitting || commandInput.disabled) return;
+  const command = commandInput.value.trim().toLowerCase();
+  if (!commands.has(command)) {
+    showError("Type start, heartbeat, stop, or hello.");
+    return;
+  }
+  await submit("/api/command", { command: command.toUpperCase(), condition: byId("condition").value,
     outputsIsolated: isolated.checked });
+  commandInput.select();
 }
 
 async function poll() {
@@ -192,14 +175,10 @@ for (const field of [transport, usbPort, tcpHost, tcpPort, isolated]) field.addE
 byId("refresh").addEventListener("click", refreshPorts);
 byId("connect").addEventListener("click", connect);
 byId("disconnect").addEventListener("click", () => submit("/api/disconnect", {}));
-for (const command of commands) byId(command).addEventListener("click", () => send(command));
-document.addEventListener("keydown", (event) => {
-  if (event.repeat || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey
-      || event.target.closest("input:not([type=checkbox]), select, textarea, [contenteditable]")) return;
-  const command = commands[Number(event.key) - 1];
-  if (command && !byId(command).disabled) {
+commandInput.addEventListener("keydown", (event) => {
+  if (event.key === "Enter" && !event.repeat && !event.isComposing) {
     event.preventDefault();
-    send(command);
+    send();
   }
 });
 byId("download").addEventListener("click", () => {
@@ -214,4 +193,3 @@ updateControls();
 refreshPorts();
 poll();
 setInterval(poll, 250);
-setInterval(renderWindow, 50);

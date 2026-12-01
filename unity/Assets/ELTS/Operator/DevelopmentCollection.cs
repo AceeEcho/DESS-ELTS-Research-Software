@@ -128,6 +128,15 @@ namespace Elts.Operator
                     await Task.Run(()=>ExportRecording(directory,destination));collectionExport=destination;
                     collectionMessage=recovery?"Recovery copy ready. This recording has no closure summary.":"Raw archive ready. Use Download export to save a copy.";
                 }
+                else if(action=="exportSessionImu")
+                {
+                    collectionExport="";
+                    string sessionId=(string?)command["id"]??"";
+                    string directory=await Task.Run(()=>collection!.SessionDirectory(sessionId));
+                    if(recording?.IsOpen==true && String.Equals(recording.RunDirectory,directory,StringComparison.OrdinalIgnoreCase))throw new IOException("Finish this recording before exporting its head IMU data.");
+                    collectionExport=await Task.Run(()=>ExportHeadImu(directory,collection!.ExportsFolder()));
+                    collectionMessage="Head IMU export ready. Use Download export to save a copy.";
+                }
                 else if(action=="verifyRecording")
                 {
                     string id=(string?)command["id"]??"";

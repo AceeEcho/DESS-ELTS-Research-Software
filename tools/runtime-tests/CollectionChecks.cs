@@ -126,6 +126,12 @@ internal static class CollectionChecks
             File.WriteAllText(Path.Combine(first,"participant.json"),"{\"participantId\":\"P-01\"}");
             Check(collection.Records(firstSession,"participant.json",0).Count==1 && collection.Records(firstSession,"participant.json",1).Count==0,"JSON file is one record");
             Check(collection.Records(firstSession,"targets.ndjson",0).Count==0,"Missing stream has no records");
+            // The head tracker IMU CSV is paged by line like a stream; invented rows, format only.
+            File.WriteAllText(Path.Combine(first,"head-imu-LHR-TEST.csv"),"monotonicTicks,steamVrSampleTimeSeconds\n"+String.Concat(Enumerable.Range(0,60).Select(i=>i+",0.5\n")));
+            var imuRows=collection.Records(firstSession,"head-imu-LHR-TEST.csv",0);
+            Check(imuRows.Count==50 && imuRows[0]["json"]=="monotonicTicks,steamVrSampleTimeSeconds" && imuRows[1]["json"]=="0,0.5","Head IMU CSV pages by line, header first");
+            Check(collection.Records(firstSession,"head-imu-LHR-TEST.csv",1).Count==11,"Head IMU CSV second page");
+            Check(Throws<IOException>(()=>collection.Records(firstSession,"other.csv",0)) && Throws<IOException>(()=>collection.Records(firstSession,"..\\head-imu-x.csv",0)),"Only head IMU CSV files inside the recording are readable");
             Check(Throws<IOException>(()=>collection.Records(firstSession,"..\\other person\\events.ndjson",0)) && Throws<IOException>(()=>collection.Records(firstSession,"notes.txt",0))
                 && Throws<IOException>(()=>collection.Records(firstSession,"many.ndjson",0)),"Only known files directly inside the recording are readable");
 

@@ -70,6 +70,21 @@ internal static class TaskDataChecks
         string folder=Path.Combine(root,"partial-review");Directory.CreateDirectory(folder);
         File.WriteAllText(Path.Combine(folder,"events.ndjson"),Event("BlockMetadata",0).ToString(Newtonsoft.Json.Formatting.None)+"\n"+Event("BlockSkipped",1).ToString(Newtonsoft.Json.Formatting.None));
         Check((string)TaskDataReview.Read(folder)["attempts"][0]["status"]=="Started","Trailing valid JSON without newline is excluded");
+        // Head IMU files appear in a review only when the recording has them. Invented events and bytes.
+        Check(Fixture()["headImu"]==null && TaskDataReview.Read(folder)["headImu"]==null,"A recording without IMU data has no headImu entry");
+        var imuEvent=new Func<string,JObject,JObject>((state,extra)=>{extra["state"]=state;return Event(TaskDataReview.HeadImuEventType,2,extra);});
+        var refused=TaskDataReview.Build(new[]{imuEvent("stream-unavailable",new JObject{["detail"]="refused"})})["headImu"];
+        Check((string)refused["unavailable"]=="refused" && ((JArray)refused["files"]).Count==0,"A refused IMU stream is reported");
+        string imuFolder=Path.Combine(root,"imu-review");Directory.CreateDirectory(imuFolder);
+        File.WriteAllText(Path.Combine(imuFolder,"events.ndjson"),String.Concat(new[]{imuEvent("stream-unavailable",new JObject{["detail"]="refused"}),imuEvent("stream-open",new JObject()),
+            imuEvent("file-closed",new JObject{["file"]="head-imu-A.csv",["samples"]=3,["droppedSamples"]=0,["complete"]=true})}.Select(e=>e.ToString(Newtonsoft.Json.Formatting.None)+"\n")));
+        File.WriteAllText(Path.Combine(imuFolder,"head-imu-A.csv"),"12345");File.WriteAllText(Path.Combine(imuFolder,"head-imu-B.csv"),"1234567");
+        File.WriteAllText(Path.Combine(imuFolder,"head-imu-notes.txt"),"x");
+        var imu=TaskDataReview.Read(imuFolder)["headImu"];var imuList=(JArray)imu["files"];
+        Check((string)imu["unavailable"]=="" && imuList.Count==2,"A stream that later opened is not reported unavailable; only CSV files are listed");
+        Check((string)imuList[0]["file"]=="head-imu-A.csv" && (int)imuList[0]["samples"]==3 && (bool)imuList[0]["complete"] && (long)imuList[0]["bytes"]==5,"A closed IMU file carries its count and size");
+        Check((string)imuList[1]["file"]=="head-imu-B.csv" && imuList[1]["samples"].Type==JTokenType.Null && !(bool)imuList[1]["complete"] && (long)imuList[1]["bytes"]==7,"A file without a closing event is listed as incomplete");
+        Check(TaskDataReview.IsHeadImuFile("head-imu-LHR-1.csv") && !TaskDataReview.IsHeadImuFile("head-imu-x.json") && !TaskDataReview.IsHeadImuFile("..\\head-imu-x.csv") && !TaskDataReview.IsHeadImuFile("imu.csv"),"Head IMU file names");
         string exportRoot=Path.Combine(root,"metric-collection");var collection=new ParticipantCollection(exportRoot);
         collection.SaveParticipant("00123");
         collection.Import(folder,"00123","visit-A",result.ToString());

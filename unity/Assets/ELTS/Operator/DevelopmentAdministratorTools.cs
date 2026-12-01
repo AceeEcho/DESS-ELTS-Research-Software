@@ -271,6 +271,31 @@ namespace Elts.Operator
         }
 
 
+        /// <summary>
+        /// Copies a recording's head tracker IMU data into the exports folder: the CSV itself
+        /// when there is one file, a ZIP of them when a recording has several. The originals are only read.
+        /// </summary>
+        private static string ExportHeadImu(string directory,string exportsFolder)
+        {
+            if((File.GetAttributes(directory)&FileAttributes.ReparsePoint)!=0 || (File.GetAttributes(exportsFolder)&FileAttributes.ReparsePoint)!=0)
+                throw new IOException("Raw export folders cannot be links.");
+            var files=TaskDataReview.HeadImuFiles(directory);
+            if(files.Length==0)throw new IOException("This recording has no head IMU file.");
+            string suffix="-"+Path.GetFileName(directory)+"-"+Guid.NewGuid().ToString("N").Substring(0,6);
+            string destination=Path.Combine(exportsFolder,files.Length==1?Path.GetFileNameWithoutExtension(files[0])+suffix+".csv":"head-imu"+suffix+".zip");
+            string pending=destination+".pending";
+            if(files.Length==1)File.Copy(files[0],pending);
+            else
+                using(var stream=new FileStream(pending,FileMode.CreateNew,FileAccess.Write))
+                {
+                    using(var archive=new ZipArchive(stream,ZipArchiveMode.Create,true))
+                        foreach(string path in files)archive.CreateEntryFromFile(path,Path.GetFileName(path),System.IO.Compression.CompressionLevel.Fastest);
+                    stream.Flush(true);
+                }
+            File.Move(pending,destination);
+            return destination;
+        }
+
         public void StationOpenDataFolder()
         {
             string directory=StationDataRoot;Directory.CreateDirectory(directory);

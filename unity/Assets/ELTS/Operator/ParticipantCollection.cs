@@ -325,14 +325,15 @@ namespace Elts.Operator
         public List<Dictionary<string,string>> Records(string session,string file,int page)
         {
             string directory=SessionDirectory(session);
-            if(file.Length==0 || Path.GetFileName(file)!=file || file.Contains(".pending") || !(Streams.Contains(file) || file.EndsWith(".json",StringComparison.Ordinal)))
+            if(file.Length==0 || Path.GetFileName(file)!=file || file.Contains(".pending") || !(Streams.Contains(file) || file.EndsWith(".json",StringComparison.Ordinal) || TaskDataReview.IsHeadImuFile(file)))
                 throw new IOException("Choose a file from this recording.");
             string path=Path.Combine(directory,file);
             var rows=new List<Dictionary<string,string>>();
             if(!File.Exists(path))return rows;
             CheckFile(path);
             var utf8=new UTF8Encoding(false,true);
-            if(!file.EndsWith(".ndjson",StringComparison.Ordinal))
+            // A .json file is one record. Streams and the head IMU CSV are paged by line.
+            if(file.EndsWith(".json",StringComparison.Ordinal))
             {
                 if(page<=0)rows.Add(new Dictionary<string,string>{["offset"]="0",["json"]=File.ReadAllText(path,utf8)});
                 return rows;

@@ -21,6 +21,14 @@ window.createDataViewer = ({command, refresh, escapeHtml: esc, token}) => {
     }
     return cachedReview;
   };
+  // Head tracker IMU files of one recording (review.headImu), kept beside the raw streams as CSV.
+  const imuFiles = review => (review?.headImu?.files || []).filter(item => item?.file && typeof item.bytes === 'number');
+  const fileSize = bytes => bytes >= 1048576 ? number(bytes / 1048576, 1) + ' MB' : number(bytes / 1024, 1) + ' KB';
+  function imuSummary(review) {
+    const files = imuFiles(review), unavailable = review?.headImu?.unavailable;
+    if (!files.length) return unavailable ? `Head IMU · not recorded: ${unavailable}` : '';
+    return 'Head IMU · ' + files.map(item => `${item.file} (${typeof item.samples === 'number' ? number(item.samples, 0) + ' samples, ' : ''}${fileSize(item.bytes)}${item.complete === false ? ', incomplete' : ''})`).join(' · ');
+  }
   const currentRecord = () => state?.data?.profile?.sessions?.find(s => s.id === session);
   const currentReview = () => reviewOf(currentRecord());
   function attemptEligibility(attempt) {
@@ -132,13 +140,14 @@ window.createDataViewer = ({command, refresh, escapeHtml: esc, token}) => {
     if (button.id === 'detailPrevious' || button.id === 'detailNext') {detailPage = Math.max(0, detailPage + (button.id === 'detailNext' ? 1 : -1)); renderTasks(currentReview());}
     if (button.id === 'downloadReview') downloadReview();
     if (button.id === 'dataExportRaw') act('exportSessionRaw', {id:session, recovery:button.dataset.recovery === 'true'});
+    if (button.id === 'dataExportImu') act('exportSessionImu', {id:session});
     if (button.id === 'dataVerify') act('verifyRecording', {id:session, participant:selected});
     if (button.id === 'dataLoadRows') {page = 0; loadRows();}
     if (button.id === 'dataPrevious') {page = Math.max(0, page - 1); loadRows();}
     if (button.id === 'dataNext') {page++; loadRows();}
   });
   $('dataProfile').addEventListener('change', event => {
-    if (event.target.id === 'dataSession') {session = event.target.value; taskId = ''; page = 0; detailPage = 0; profileSignature = ''; rowsSignature = ''; render(state);}
+    if (event.target.id === 'dataSession') {session = event.target.value; taskId = ''; page = 0; if (stream.endsWith('.csv')) stream = 'events.ndjson'; detailPage = 0; profileSignature = ''; rowsSignature = ''; render(state);}
     if (event.target.id === 'shotOutcome') {outcome = event.target.value; detailPage = 0; renderTasks(currentReview());}
     if (event.target.id === 'dataStream') {stream = event.target.value; page = 0; loadRows();}
   });
@@ -384,7 +393,7 @@ window.createDataViewer = ({command, refresh, escapeHtml: esc, token}) => {
       profileSignature = signature; rowsSignature = '';
       renderedReviewText = reviewText;
       const review = reviewOf(record);
-      html('dataProfile', `<div class="data-heading"><div><h2>${esc(profile.participant.code)}</h2></div><div class="data-actions"><button id="dataRemoveParticipant" class="danger-btn">Remove participant data</button></div></div><label for="dataSession">Visit and recording</label><select id="dataSession">${sessionOptions(sessions, data.activeDirectory, data.closedPendingDirectory)}</select><div class="data-actions"><button id="downloadReview" class="ghost-btn">Review CSV</button><button id="dataVerify" class="ghost-btn">Verify checksums</button><button id="dataExportRaw" class="ghost-btn" data-recovery="${record?.finalized !== '1'}">${record?.finalized === '1' ? 'Raw archive' : 'Recovery copy'}</button><button id="dataRemoveRun" class="danger-btn">Remove selected run</button></div><p class="subtle">Development recording · Study score unavailable. File checksums: ${esc(record?.integrityStatus || 'Unchecked')}${record?.integrityCheckedUtc ? ` · ${esc(date(record.integrityCheckedUtc))}` : ''}.${review.lastCheckpoint ? ` Last checkpoint · ${esc(review.lastCheckpoint.condition)} · ${esc(date(review.lastCheckpoint.savedUtc))}.` : ''}</p>${analysisSummary(record)}<section id="taskExplorer" aria-label="Task results"></section><h3>Session notes</h3><ul class="data-notes">${(review.notes || []).map(note => note.text).filter(Boolean).map(text => `<li>${esc(noteLabel(text))}</li>`).join('') || '<li>No session notes.</li>'}</ul><details><summary>Explore original records</summary><p>Only complete records are shown.</p><label for="dataStream">Record stream</label><select id="dataStream">${['events.ndjson','samples.ndjson','targets.ndjson','session-summary.json'].map(s => `<option ${s === stream ? 'selected' : ''}>${esc(s)}</option>`).join('')}</select><button id="dataLoadRows" class="ghost-btn">Load records</button><pre id="dataRawRows">Choose Load records.</pre><div class="data-actions"><button id="dataPrevious" class="ghost-btn" disabled>Previous</button><span id="dataPage">Page 1</span><button id="dataNext" class="ghost-btn" disabled>Next</button></div></details>`);
+      html('dataProfile', `<div class="data-heading"><div><h2>${esc(profile.participant.code)}</h2></div><div class="data-actions"><button id="dataRemoveParticipant" class="danger-btn">Remove participant data</button></div></div><label for="dataSession">Visit and recording</label><select id="dataSession">${sessionOptions(sessions, data.activeDirectory, data.closedPendingDirectory)}</select><div class="data-actions"><button id="downloadReview" class="ghost-btn">Review CSV</button><button id="dataVerify" class="ghost-btn">Verify checksums</button><button id="dataExportRaw" class="ghost-btn" data-recovery="${record?.finalized !== '1'}">${record?.finalized === '1' ? 'Raw archive' : 'Recovery copy'}</button><button id="dataExportImu" class="ghost-btn" title="Head tracker accelerometer and gyroscope samples as CSV">Head IMU CSV</button><button id="dataRemoveRun" class="danger-btn">Remove selected run</button></div><p class="subtle">Development recording · Study score unavailable. File checksums: ${esc(record?.integrityStatus || 'Unchecked')}${record?.integrityCheckedUtc ? ` · ${esc(date(record.integrityCheckedUtc))}` : ''}.${review.lastCheckpoint ? ` Last checkpoint · ${esc(review.lastCheckpoint.condition)} · ${esc(date(review.lastCheckpoint.savedUtc))}.` : ''}</p>${imuSummary(review) ? `<p class="subtle">${esc(imuSummary(review))}</p>` : ''}${analysisSummary(record)}<section id="taskExplorer" aria-label="Task results"></section><h3>Session notes</h3><ul class="data-notes">${(review.notes || []).map(note => note.text).filter(Boolean).map(text => `<li>${esc(noteLabel(text))}</li>`).join('') || '<li>No session notes.</li>'}</ul><details><summary>Explore original records</summary><p>Only complete records are shown.</p><label for="dataStream">Record stream</label><select id="dataStream">${['events.ndjson','samples.ndjson','targets.ndjson','session-summary.json',...imuFiles(review).map(item => item.file)].map(s => `<option ${s === stream ? 'selected' : ''}>${esc(s)}</option>`).join('')}</select><button id="dataLoadRows" class="ghost-btn">Load records</button><pre id="dataRawRows">Choose Load records.</pre><div class="data-actions"><button id="dataPrevious" class="ghost-btn" disabled>Previous</button><span id="dataPage">Page 1</span><button id="dataNext" class="ghost-btn" disabled>Next</button></div></details>`);
     }
     renderTasks(currentReview());
     $('dataRemoveParticipant').disabled = data.busy || requestBusy;
@@ -392,6 +401,7 @@ window.createDataViewer = ({command, refresh, escapeHtml: esc, token}) => {
     $('downloadReview').disabled = !currentReview().attempts?.length;
     const isActive = !!record?.directory && record.directory === data.activeDirectory;
     $('dataExportRaw').disabled = data.busy || requestBusy || !record || isActive;
+    $('dataExportImu').disabled = data.busy || requestBusy || !record || isActive || !imuFiles(currentReview()).length;
     $('dataVerify').disabled = data.busy || requestBusy || record?.finalized !== '1';
     $('dataLoadRows').disabled = data.busy || requestBusy;
     const matchingRows = data.rowsSession === undefined || (data.rowsSession === session && data.rowsStream === stream && data.rowsPage === page);
@@ -399,7 +409,7 @@ window.createDataViewer = ({command, refresh, escapeHtml: esc, token}) => {
     const rows = JSON.stringify([loadedRows, page, data.busy]);
     if (rows !== rowsSignature && $('dataRawRows')) {
       rowsSignature = rows;
-      $('dataRawRows').textContent = loadedRows.map(row => {try {return JSON.stringify(JSON.parse(row.json), null, 2);} catch {return row.json;}}).join('\n\n') || 'No records loaded.';
+      $('dataRawRows').textContent = loadedRows.map(row => {try {return JSON.stringify(JSON.parse(row.json), null, 2);} catch {return row.json;}}).join(stream.endsWith('.csv') ? '\n' : '\n\n') || 'No records loaded.';
       $('dataPrevious').disabled = data.busy || page === 0;
       $('dataNext').disabled = data.busy || loadedRows.length < 50;
       $('dataPage').textContent = `Page ${page + 1}`;

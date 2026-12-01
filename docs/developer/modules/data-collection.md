@@ -60,6 +60,7 @@ outside a clone uses its installation directory.
 - **Metric guide** describes each metric and unit.
 - **Recordings** identifies the source runs, visit and session IDs, closure status, checksum status and check time, export filters, modification times and metric version. It also gives the standard-interval analysis status and reason for each recording and its complete visit.
 - **Handoff** provides a row per attempt for linking external heart-rate, eye-tracking and questionnaire records. Add references to a working copy after collection. External file fields start empty and clock alignment is marked **Unmapped**.
+- **Head IMU CSV** copies the selected recording's `head-imu-{serial}.csv` to the exports folder (a ZIP when a recording has more than one), then **Download export** saves it. It is enabled only for a recording that has such a file and is not the one being written. The line under the buttons names each file with its sample count and size, or says why the stream was not recorded. The same files are in **Raw archive**, and can be paged under **Explore original records**.
 - **Raw archive** packages one closed recording. **Recovery copy** exports an interrupted recording with a `recovery-` filename and indicates the missing closure summary. The active writer must finish before either can copy its files. Use **Download export** for the generated ZIP or workbook.
 
 Results represent the most recent indexed save. Finish a test or choose Refresh

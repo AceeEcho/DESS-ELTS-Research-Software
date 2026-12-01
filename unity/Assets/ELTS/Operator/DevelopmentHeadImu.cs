@@ -25,7 +25,7 @@ namespace Elts.Operator
     {
         /// <summary>How long to wait before asking SteamVR for a refused or failed IMU stream again (seconds).</summary>
         private const double HeadImuRetrySeconds = 5;
-        public const string HeadImuEventType = "HeadImuRecording";
+        public const string HeadImuEventType = TaskDataReview.HeadImuEventType;
 
         private TrackerImuStream? headImuStream;
         private ImuCsvRecorder? headImuFile;

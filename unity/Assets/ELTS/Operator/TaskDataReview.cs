@@ -57,12 +57,45 @@ namespace Elts.Operator
             var last=Directory.EnumerateFiles(directory,"test-checkpoint-*.json")
                 .Where(path=>(File.GetAttributes(path)&FileAttributes.ReparsePoint)==0)
                 .OrderByDescending(File.GetLastWriteTimeUtc).ThenBy(path=>path,StringComparer.Ordinal).FirstOrDefault();
+            AddHeadImuFiles(result,directory);
             if(last!=null)
             {
                 var checkpoint=JObject.Parse(File.ReadAllText(last));
                 result["lastCheckpoint"]=new JObject{["condition"]=checkpoint["condition"],["savedUtc"]=checkpoint["savedUtc"],["status"]=checkpoint["status"]};
             }
             return result;
+        }
+
+        public const string HeadImuEventType="HeadImuRecording";
+        /// <summary>True for a head tracker IMU file name: "head-imu-{serial}.csv", directly inside a run folder.</summary>
+        public static bool IsHeadImuFile(string name)=>name.StartsWith("head-imu-",StringComparison.Ordinal) &&
+            name.EndsWith(".csv",StringComparison.Ordinal) && Path.GetFileName(name)==name;
+        /// <summary>The IMU files of one run folder, in name order. Links are refused, not followed.</summary>
+        public static string[] HeadImuFiles(string directory)
+        {
+            var files=Directory.GetFiles(directory,"head-imu-*.csv").Where(path=>IsHeadImuFile(Path.GetFileName(path))).OrderBy(path=>path,StringComparer.Ordinal).ToArray();
+            foreach(string path in files)
+                if((File.GetAttributes(path)&FileAttributes.ReparsePoint)!=0)throw new IOException("Recording contains a linked file.");
+            return files;
+        }
+        /// <summary>
+        /// Adds what is on disk to what the events said: each file's size, and any file an
+        /// interrupted recording left without a closing event (its row count is then unknown).
+        /// </summary>
+        private static void AddHeadImuFiles(JObject review,string directory)
+        {
+            var onDisk=HeadImuFiles(directory);
+            if(onDisk.Length==0 && review["headImu"]==null)return;
+            var imu=review["headImu"] as JObject??new JObject{["files"]=new JArray(),["unavailable"]=""};
+            var files=(JArray)imu["files"]!;
+            foreach(string path in onDisk)
+            {
+                string name=Path.GetFileName(path);
+                var entry=files.OfType<JObject>().FirstOrDefault(item=>(string?)item["file"]==name);
+                if(entry==null)files.Add(entry=new JObject{["file"]=name,["samples"]=JValue.CreateNull(),["complete"]=false});
+                entry["bytes"]=new FileInfo(path).Length;
+            }
+            review["headImu"]=imu;
         }
 
         private static IEnumerable<JObject> ReadCompleteEvents(string path)
@@ -84,6 +117,8 @@ namespace Elts.Operator
         public static JObject Build(IEnumerable<JObject> events)
         {
             var attempts=new Dictionary<string,Attempt>();var notes=new JArray();
+            // Head tracker IMU files named by HeadImuRecording events; the rows themselves live in the CSV files.
+            var imuFiles=new JArray();string imuUnavailable="";
             var timing=new Dictionary<string,AnalysisInterval>();
             foreach(var item in events)
             {
@@ -93,6 +128,14 @@ namespace Elts.Operator
                 {
                     if(!timing.TryGetValue(block,out var interval))timing[block]=interval=new AnalysisInterval();
                     interval.Observe(type,(long?)item["monotonicTicks"],p);
+                }
+                if(type==HeadImuEventType)
+                {
+                    string state=(string?)p["state"]??"";
+                    if(state=="stream-unavailable")imuUnavailable=(string?)p["detail"]??"unavailable";
+                    if(state=="stream-open")imuUnavailable="";
+                    if(state=="file-closed")imuFiles.Add(new JObject{["file"]=p["file"]?.DeepClone(),["samples"]=p["samples"]?.DeepClone(),
+                        ["droppedSamples"]=p["droppedSamples"]?.DeepClone(),["complete"]=p["complete"]?.DeepClone()});
                 }
                 if(type=="OperatorNote")notes.Add(new JObject{["ticks"]=ticks,["text"]=p["text"]?.DeepClone()});
                 if(type=="BlockMetadata" || type=="BlockSkipped")
@@ -116,9 +159,13 @@ namespace Elts.Operator
             bool candidate=timing.Values.Any(interval=>interval.ExclusionReason().Length==0);
             var reasons=timing.Values.Select(interval=>interval.ExclusionReason()).Distinct().ToArray();
             string recordingReason=candidate?OfflineChecks:reasons.Length==0?"No task interval was recorded.":String.Join(" ",reasons);
-            return new JObject{["metricsVersion"]=Version,["attempts"]=rows,["notes"]=notes,
+            var review=new JObject{["metricsVersion"]=Version,["attempts"]=rows,["notes"]=notes,
                 ["analysisEligibility"]=candidate?NeedsAnalysis:"Excluded",["analysisReason"]=recordingReason,
                 ["limitation"]="Descriptive synthetic review. Raw streams and checksums remain authoritative; no physical validation or study score."};
+            // Present only when the recording says something about the IMU, so other reviews are unchanged.
+            if(imuFiles.Count>0 || imuUnavailable.Length>0)
+                review["headImu"]=new JObject{["files"]=imuFiles,["unavailable"]=imuUnavailable};
+            return review;
         }
 
         // This is a conservative screen using the marker rules in ingest_run.

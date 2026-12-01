@@ -169,7 +169,9 @@ left out keeps its default. The names and meanings are in `LiveTrackingSettings`
   `steamVrSampleTimeSeconds`, `accelX/Y/Z`, `gyroX/Y/Z`, `offScaleFlags`. Values
   are in the tracker's own axes and SteamVR's units, unconverted.
   `HeadImuRecording` events say whether the stream was available and how many
-  rows each file holds. Open the file in Excel or any CSV reader.
+  rows each file holds. To get it: administrator **Data**, choose the participant
+  and recording, then **Head IMU CSV** and **Download export**. Open the file in
+  Excel or any CSV reader. It is also inside **Raw archive**.
 - `DevelopmentInputSource` says whether live tracking was driving the session.
 
 ## If something looks wrong

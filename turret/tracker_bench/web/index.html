@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ELTS Tracker Bench</title>
+  <link rel="stylesheet" href="/styles.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <header class="site-header">
+    <div class="site-inner">
+      <span class="mark">ELTS</span>
+      <h1>Tracker Bench</h1>
+      <span class="protocol">Tracker v1</span>
+    </div>
+  </header>
+  <main>
+    <section class="panel setup" aria-labelledby="connection-title">
+      <form id="setup">
+        <fieldset id="connection-fields">
+          <legend id="connection-title">Jetson connection</legend>
+          <label for="transport">Transport</label>
+          <select id="transport">
+            <option value="usb">USB serial</option>
+            <option value="tcp">TCP</option>
+          </select>
+          <div id="usb-fields">
+            <label for="usb-port">Jetson COM port</label>
+            <div class="port-row">
+              <select id="usb-port" aria-describedby="port-note"></select>
+              <button type="button" id="refresh" class="secondary">Refresh</button>
+            </div>
+            <p id="port-note" class="hint" role="status"></p>
+          </div>
+          <div id="tcp-fields" hidden>
+            <label for="tcp-host">Hostname or IP address</label>
+            <input id="tcp-host" placeholder="192.168.1.20" autocomplete="off" spellcheck="false" maxlength="253">
+            <label for="tcp-port">TCP port</label>
+            <input id="tcp-port" type="number" min="1" max="65535" step="1" value="5050">
+          </div>
+        </fieldset>
+        <fieldset id="test-fields">
+          <legend>Lifecycle test</legend>
+          <label for="condition">Condition</label>
+          <select id="condition">
+            <option value="WE_FT">WE_FT</option>
+            <option value="WE_MT">WE_MT</option>
+          </select>
+          <label class="check"><input id="isolated" type="checkbox"> Apparatus outputs are isolated</label>
+          <p class="hint">The approximately one-second cycle sends START, HEARTBEAT, and STOP. Verify link sends HELLO only.</p>
+        </fieldset>
+        <div class="actions">
+          <button type="button" id="probe" class="primary">Verify link</button>
+          <button type="button" id="cycle" class="secondary" disabled>Run lifecycle</button>
+          <button type="button" id="stop" class="stop" disabled>Stop test</button>
+        </div>
+        <p id="error" role="alert" hidden></p>
+      </form>
+    </section>
+    <section class="panel results" aria-labelledby="trace-title">
+      <div class="results-head">
+        <div class="result" aria-live="polite">
+          <p id="phase" class="phase" data-phase="ready">Ready</p>
+          <p id="message">Choose the Jetson connection and verify the link.</p>
+        </div>
+        <dl>
+          <div><dt>Sent</dt><dd id="sent">0</dd></div>
+          <div><dt>Verified ACKs</dt><dd id="acked">0</dd></div>
+        </dl>
+      </div>
+      <div class="trace-head">
+        <div>
+          <h2 id="trace-title">Wire trace</h2>
+          <p class="hint">Requests and replies in the order observed</p>
+        </div>
+        <button type="button" id="download" class="secondary" disabled>Save JSON</button>
+      </div>
+      <p id="empty" class="empty">No messages yet. Verify the link to send the first command.</p>
+      <ol id="trace" class="trace"></ol>
+    </section>
+  </main>
+</body>
+</html>

@@ -4,6 +4,9 @@ This Python listener accepts the same newline-delimited JSON messages as the
 Jetson USB receiver. It uses a TCP socket. Unity uses its existing
 `TrackerSender` worker for both transports.
 
+Use the [standalone tracker bench](tracker_bench/README.md) to send and verify
+those messages from a dashboard without starting Unity.
+
 ## Run over TCP
 
 On the Jetson, with Python 3.10 or newer:

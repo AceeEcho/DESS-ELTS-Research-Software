@@ -376,6 +376,7 @@ Close Unity → **Pull** → edit → run checks → review every changed file �
 | `python tools/ci/check.py --baseline` | Portable checks: paths, Unity `.meta` files, doc links, tutorial script sync, Python unit tests (Python 3.10+) |
 | `scripts/test.ps1 -Suite <name>` | One suite: `baseline`, `validation`, `config`, `geometry`, `runtime`, `unity-edit`, `unity-play` |
 | `scripts/verify.ps1` | Full development verification, including the available Unity and runtime tests |
+| `START-ELTS-TRACKER-BENCH.cmd` | [Standalone Jetson command dashboard over USB or TCP](turret/tracker_bench/README.md) |
 | `dotnet run --project tools/runtime-tests/TutorialChecks.csproj` | Walkthrough progression rules (fast, no Unity) |
 
 `scripts/test.ps1` runs Unity tests with `-noaudio`; add it yourself when running them from the command line. Set `ELTS_TUTORIAL_CAPTURE_DIR` while running `ParticipantTutorialTests` to save a screenshot of every walkthrough screen.

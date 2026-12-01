@@ -116,21 +116,27 @@ namespace Elts.Operator
 
         /// <summary>
         /// Writes three axes (starting at <paramref name="firstAxis"/>) as at most
-        /// <paramref name="maximumColumns"/> time columns covering the last
-        /// <paramref name="windowSeconds"/> of data (0 = everything). Times are seconds from originTicks.
+        /// <paramref name="maximumColumns"/> time columns. The data is limited to session-clock
+        /// ticks fromTicks..toTicks (a negative bound is open), then to the last
+        /// <paramref name="windowSeconds"/> of that (0 = all of it). Times are seconds from originTicks.
         /// </summary>
-        public void WriteColumns(StringBuilder json, int firstAxis, long originTicks, double windowSeconds, int maximumColumns)
+        public void WriteColumns(StringBuilder json, int firstAxis, long originTicks, long fromTicks, long toTicks, double windowSeconds, int maximumColumns)
         {
             var time = new StringBuilder();
             var parts = new StringBuilder[9];
             for (int i = 0; i < parts.Length; i++) parts[i] = new StringBuilder();
-            long columnBins = 1; double startSeconds = 0, endSeconds = 0;
+            long columnBins = 1;
+            // A requested interval fixes the time axis even where the file has no rows in part of it.
+            double startSeconds = fromTicks >= 0 ? Seconds(fromTicks - originTicks) : 0, endSeconds = toTicks >= 0 ? Seconds(toTicks - originTicks) : startSeconds;
             if (binIndex.Count > 0)
             {
-                long lastBin = binIndex[binIndex.Count - 1];
-                long firstBin = windowSeconds > 0 ? Math.Max(binIndex[0], lastBin - (long)Math.Ceiling(windowSeconds * TimeSpan.TicksPerSecond / BinTicks) + 1) : binIndex[0];
+                long lastBin = binIndex[binIndex.Count - 1], firstBin = binIndex[0];
+                if (toTicks >= 0) lastBin = Math.Min(lastBin, toTicks / BinTicks);
+                if (fromTicks >= 0) firstBin = Math.Max(firstBin, fromTicks / BinTicks);
+                if (windowSeconds > 0) firstBin = Math.Max(firstBin, lastBin - (long)Math.Ceiling(windowSeconds * TimeSpan.TicksPerSecond / BinTicks) + 1);
                 columnBins = Math.Max(1, (lastBin - firstBin + maximumColumns) / maximumColumns);
-                startSeconds = Seconds(firstBin * BinTicks - originTicks); endSeconds = Seconds((lastBin + 1) * BinTicks - originTicks);
+                if (fromTicks < 0 || windowSeconds > 0) startSeconds = Seconds(firstBin * BinTicks - originTicks);
+                if (toTicks < 0) endSeconds = Seconds((lastBin + 1) * BinTicks - originTicks);
                 int at = binIndex.BinarySearch(firstBin); if (at < 0) at = ~at;
                 long column = -1; int count = 0;
                 var min = new double[3]; var max = new double[3]; var sum = new double[3];
@@ -142,7 +148,7 @@ namespace Elts.Operator
                     for (int axis = 0; axis < 3; axis++)
                     { parts[axis * 3].Append(Text(min[axis])); parts[axis * 3 + 1].Append(Text(max[axis])); parts[axis * 3 + 2].Append(Text(sum[axis] / count)); }
                 }
-                for (; at < binIndex.Count; at++)
+                for (; at < binIndex.Count && binIndex[at] <= lastBin; at++)
                 {
                     long next = (binIndex[at] - firstBin) / columnBins;
                     if (next != column) { Emit(); column = next; count = 0; }
@@ -228,9 +234,13 @@ namespace Elts.Operator
         private long originTicks = -1;
 
         /// <param name="source">"position", "accel" or "gyro".</param>
-        /// <param name="windowSeconds">Only the last this many seconds of data; 0 for the whole recording.</param>
-        public string Json(string runDirectory, string source, double windowSeconds)
+        /// <param name="windowSeconds">Only the last this many seconds of data; 0 for all of it.</param>
+        /// <param name="fromTicks">Start of an interval on the session clock, such as a test's start marker; negative for none.
+        /// With an interval, time zero is its start instead of the recording's first tracking sample.</param>
+        /// <param name="toTicks">End of the interval; negative for none.</param>
+        public string Json(string runDirectory, string source, double windowSeconds, long fromTicks = -1, long toTicks = -1)
         {
+            if (fromTicks >= 0 && toTicks >= 0 && toTicks < fromTicks) throw new ArgumentException("Choose a valid interval.");
             if (source != "position" && source != "accel" && source != "gyro") throw new ArgumentException("Choose position, accel or gyro.");
             if (double.IsNaN(windowSeconds) || windowSeconds < 0 || windowSeconds > 86400) throw new ArgumentException("Choose a valid time span.");
             lock (gate)
@@ -250,10 +260,11 @@ namespace Elts.Operator
                 }
                 file.Update();
                 if (originTicks < 0) originTicks = FirstSampleTicks(Path.Combine(runDirectory, "samples.ndjson"));
-                long origin = originTicks >= 0 ? originTicks : Math.Max(0, file.FirstTicks);
+                long origin = fromTicks >= 0 ? fromTicks : originTicks >= 0 ? originTicks : Math.Max(0, file.FirstTicks);
                 var json = new StringBuilder(16384);
-                json.Append("{\"ok\":true,\"source\":\"").Append(source).Append("\",\"file\":\"").Append(Path.GetFileName(file.FilePath)).Append("\",");
-                file.WriteColumns(json, source == "gyro" ? 3 : 0, origin, windowSeconds, MaximumColumns);
+                json.Append("{\"ok\":true,\"source\":\"").Append(source).Append("\",\"file\":\"").Append(Path.GetFileName(file.FilePath))
+                    .Append("\",\"originTicks\":").Append(origin.ToString(CultureInfo.InvariantCulture)).Append(',');
+                file.WriteColumns(json, source == "gyro" ? 3 : 0, origin, fromTicks, toTicks, windowSeconds, MaximumColumns);
                 return json.Append('}').ToString();
             }
         }

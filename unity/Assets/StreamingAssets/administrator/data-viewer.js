@@ -82,34 +82,65 @@ window.createDataViewer = ({command, refresh, escapeHtml: esc, token}) => {
     catch (error) { clientError = error.message; $('dataError').textContent = clientError; $('dataError').hidden = false; }
     finally { requestBusy = false; }
   }
-  // ---- Head movement graphs: X, Y and Z against time, drawn from the recording's own files.
-  // The server reduces each file to at most 600 time columns of minimum, maximum and mean;
-  // the band is the minimum-to-maximum range in a column and the line is its mean.
+  // ---- IMU data tab: one test's head IMU (or head position) as X, Y and Z against time.
+  // The server reduces the recording's own files to at most 600 time columns of minimum,
+  // maximum and mean; the band is the minimum-to-maximum range in a column, the line its mean.
   const motionSources = {
-    position: {label:'Head position', unit:'m', note:'Tracked head position in the room: X to the right, Y up, Z forward, in metres.'},
-    accel: {label:'Head IMU · accelerometer', unit:'', note:"Head tracker accelerometer on the tracker's own axes, in SteamVR's units (OpenVR does not document them)."},
-    gyro: {label:'Head IMU · gyroscope', unit:'', note:"Head tracker gyroscope on the tracker's own axes, in SteamVR's units (OpenVR does not document them)."}
+    accel: {label:'Accelerometer (head IMU)', unit:'', note:"Head tracker accelerometer on the tracker's own axes, in SteamVR's units (OpenVR does not document them)."},
+    gyro: {label:'Gyroscope (head IMU)', unit:'', note:"Head tracker gyroscope on the tracker's own axes, in SteamVR's units (OpenVR does not document them)."},
+    position: {label:'Head position', unit:'m', note:'Tracked head position in the room: X to the right, Y up, Z forward, in metres.'}
   };
-  const motionWindows = [[0,'Whole recording'],[300,'Last 5 minutes'],[60,'Last 60 seconds'],[10,'Last 10 seconds']];
+  const motionRanges = [['test','This test'],['all','Whole recording'],['60','Last 60 seconds'],['10','Last 10 seconds']];
   const motionColors = {x:'var(--accent-text)', y:'var(--green)', z:'var(--amber)'};
-  /** While the selected recording is being written its graphs are re-read this often (ms). Each read only parses new rows. */
+  const shotColors = {Hit:'var(--green)', Miss:'var(--red)'};
+  /** While the data shown is still being written, its graphs are re-read this often (ms). Each read only parses new rows. */
   const motionRefreshMs = 250;
-  let motionOpen = false, motionSource = 'position', motionWindow = 0, motionBusy = false, motionMessage = '';
-  let motionData = null, motionDataKey = '', motionLoadedKey = '', motionLoadedWhileActive = false;
+  /** Plot geometry in SVG units, shared by drawing and by the hover readout. */
+  const plotBox = {W:800, H:166, L:70, R:12, T:30, B:24};
+  let motionChoice = '', motionRange = 'test', motionBusy = false, motionMessage = '', motionHover = null;
+  let motionData = null, motionDataKey = '', motionLoadedKey = '', motionLoadedLive = false;
   const motionRun = () => (currentRecord()?.directory || '').split(/[\\/]/).pop();
-  const motionKey = () => [motionRun(), motionSource, motionWindow].join('|');
+  const motionAttempt = () => (currentReview().attempts || []).find(a => a.blockId === taskId);
+  // The IMU when the recording has one; otherwise the tracked head position, which every recording has.
+  const motionSource = () => motionChoice || (imuFiles(currentReview()).length ? 'accel' : 'position');
   const motionActive = () => { const record = currentRecord(); return !!record?.directory && record.directory === state?.data?.activeDirectory; };
-  const motionSection = () => `<details id="headMotion" ${motionOpen ? 'open' : ''}><summary>Head movement graphs</summary><div class="data-actions"><label for="motionSource">Show</label><select id="motionSource">${Object.entries(motionSources).map(([key, item]) => `<option value="${key}" ${key === motionSource ? 'selected' : ''}>${esc(item.label)}</option>`).join('')}</select><label for="motionWindow">Time span</label><select id="motionWindow">${motionWindows.map(([seconds, label]) => `<option value="${seconds}" ${seconds === motionWindow ? 'selected' : ''}>${esc(label)}</option>`).join('')}</select></div><p id="motionStatus" class="subtle" role="status"></p><div id="motionPlots"></div></details>`;
-  const tidy = value => String(parseFloat(value.toPrecision(4)));
-  // Bin edges can put the first label a few milliseconds before zero; show that as 0.
-  const seconds = value => number(Math.abs(value) < 0.05 ? 0 : value, 1) + ' s';
-  function motionPlot(axis, data, source) {
-    const t = data.t, series = data[axis], W = 800, H = 166, L = 70, R = 12, T = 30, B = 24;
+  // The request for what is selected, or '' when "This test" is chosen for a test that never started.
+  function motionQuery() {
+    const run = motionRun();
+    if (!run) return '';
+    let query = `run=${encodeURIComponent(run)}&source=${motionSource()}`;
+    if (motionRange === 'test') {
+      const attempt = motionAttempt();
+      if (typeof attempt?.startTicks !== 'number') return '';
+      query += `&from=${attempt.startTicks}` + (typeof attempt.endTicks === 'number' ? `&to=${attempt.endTicks}` : '');
+    } else if (motionRange !== 'all') query += `&window=${motionRange}`;
+    return query;
+  }
+  const motionKey = () => motionQuery() || ['none', motionRun(), taskId, motionRange].join('|');
+  // A finished test never changes; anything else in the recording being written does.
+  const motionLive = () => motionActive() && !(motionRange === 'test' && typeof motionAttempt()?.endTicks === 'number');
+  const motionCurrent = () => motionData && motionDataKey === motionKey() ? motionData : null;
+  const motionSpan = data => [data.startSeconds, data.endSeconds > data.startSeconds ? data.endSeconds : data.startSeconds + 1];
+  function motionScale(data, axis) {
+    const series = data[axis], {W, H, L, R, T, B} = plotBox, [t0, t1] = motionSpan(data);
     let low = Math.min(...series.min), high = Math.max(...series.max);
+    if (!series.min.length) { low = 0; high = 1; }
     const pad = high > low ? (high - low) * 0.06 : Math.abs(high) * 0.01 || 0.01;
     low -= pad; high += pad;
-    const t0 = data.startSeconds, t1 = data.endSeconds > t0 ? data.endSeconds : t0 + 1;
-    const x = value => L + (value - t0) / (t1 - t0) * (W - L - R), y = value => T + (high - value) / (high - low) * (H - T - B);
+    return {low, high, x: value => L + (value - t0) / (t1 - t0) * (W - L - R), y: value => T + (high - value) / (high - low) * (H - T - B)};
+  }
+  // Shots drawn on the time axis: this test's in "This test", every test's otherwise.
+  function motionShots(data) {
+    const attempts = motionRange === 'test' ? [motionAttempt()] : currentReview().attempts || [], [t0, t1] = motionSpan(data);
+    return attempts.flatMap(attempt => (attempt?.shotDetails || []).map(shot => ({number:shot.shotNumber, outcome:shot.outcome, blockId:attempt.blockId, seconds:(shot.monotonicTicks - data.originTicks) / 1e7})))
+      .filter(shot => Number.isFinite(shot.seconds) && shot.seconds >= t0 && shot.seconds <= t1);
+  }
+  const tidy = value => String(parseFloat(value.toPrecision(4)));
+  // Bin edges can put the first label a few milliseconds before zero; show that as 0.
+  const seconds = (value, digits = 1) => number(Math.abs(value) < 0.05 ? 0 : value, digits) + ' s';
+  function motionPlot(axis, data, source, shots) {
+    const t = data.t, series = data[axis], {W, H, L, R, T, B} = plotBox, [t0, t1] = motionSpan(data);
+    const {low, high, x, y} = motionScale(data, axis);
     const point = (time, value) => x(time).toFixed(1) + ' ' + y(value).toFixed(1);
     // Break the line wherever there is no data (an untracked head, or IMU rows saved only while aiming).
     const gap = Math.max(data.columnSeconds * 2.5, 0.2), runs = [];
@@ -120,41 +151,85 @@ window.createDataViewer = ({command, refresh, escapeHtml: esc, token}) => {
       const band = 'M' + run.map(i => point(t[i], series.max[i])).join('L') + 'L' + [...run].reverse().map(i => point(t[i], series.min[i])).join('L') + 'Z';
       return `<path d="${band}" fill="${color}" opacity="0.25"/><path d="M${run.map(i => point(t[i], series.mean[i])).join('L')}" stroke="${color}" stroke-width="1.5" fill="none"/>`;
     }).join('');
-
-    return `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(source.label)} ${axis.toUpperCase()} against time"><path d="M${L} ${T}V${H - B}H${W - R}" stroke="var(--line2)" fill="none"/><text x="4" y="16" style="font-size:15px;fill:${color}">${axis.toUpperCase()}${esc(source.unit ? ' (' + source.unit + ')' : '')}</text><text x="${L - 6}" y="${T + 4}" text-anchor="end">${tidy(high)}</text><text x="${L - 6}" y="${H - B}" text-anchor="end">${tidy(low)}</text>${paths}<text x="${L}" y="${H - 6}">${seconds(t0)}</text><text x="${(L + W - R) / 2}" y="${H - 6}" text-anchor="middle">${seconds((t0 + t1) / 2)}</text><text x="${W - R}" y="${H - 6}" text-anchor="end">${seconds(t1)}</text></svg>`;
+    const marks = shots.map(shot => `<path d="M${x(shot.seconds).toFixed(1)} ${H - B}v-9" stroke="${shotColors[shot.outcome] || 'var(--muted)'}" stroke-width="1.5"/>`).join('');
+    return `<svg class="motion-plot" data-axis="${axis}" viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(source.label)} ${axis.toUpperCase()} against time"><path d="M${L} ${T}V${H - B}H${W - R}" stroke="var(--line2)" fill="none"/><text x="4" y="16" style="font-size:15px;fill:${color}">${axis.toUpperCase()}${esc(source.unit ? ' (' + source.unit + ')' : '')}</text><text x="${L - 6}" y="${T + 4}" text-anchor="end">${tidy(high)}</text><text x="${L - 6}" y="${H - B}" text-anchor="end">${tidy(low)}</text>${paths}${marks}<g class="motion-cursor" visibility="hidden" pointer-events="none"><line y1="${T}" y2="${H - B}"/><circle r="4" fill="${color}"/></g><text x="${L}" y="${H - 6}">${seconds(t0)}</text><text x="${(L + W - R) / 2}" y="${H - 6}" text-anchor="middle">${seconds((t0 + t1) / 2)}</text><text x="${W - R}" y="${H - 6}" text-anchor="end">${seconds(t1)}</text></svg>`;
+  }
+  // The tab's fixed part. Status, readout and plots are filled by renderMotion, so a live
+  // refresh never rebuilds the controls under the pointer.
+  function motionTab(attempt) {
+    const files = imuFiles(currentReview()), code = state?.data?.profile?.participant?.code || '';
+    const context = [`Participant ${code}`, conditions[attempt.condition] || attempt.condition, attempt.blockId, `recording ${motionRun()}`, files.length ? files.map(item => item.file).join(', ') : 'no head IMU file in this recording'];
+    const options = (items, chosen) => items.map(([value, label]) => `<option value="${value}" ${value === chosen ? 'selected' : ''}>${esc(label)}</option>`).join('');
+    return `<p class="subtle">${esc(context.join(' · '))}</p><div class="motion-controls"><div><label for="motionSource">Show</label><select id="motionSource">${options(Object.entries(motionSources).map(([key, item]) => [key, item.label]), motionSource())}</select></div><div><label for="motionRange">Range</label><select id="motionRange">${options(motionRanges, motionRange)}</select></div><button type="button" id="imuExportTest" class="ghost-btn" title="This test's IMU rows as a CSV, each row labelled with participant, visit, recording, condition and test">Export this test's IMU (CSV)</button><button type="button" id="imuExportAll" class="ghost-btn" title="One labelled CSV per test of this recording, with an index, in a ZIP">Export every test's IMU (ZIP)</button></div><p id="motionStatus" class="subtle" role="status"></p><div id="motionReadout" class="motion-readout"></div><div id="motionPlots"></div><details><summary>How this lines up with the other data</summary><p>An exported row starts with participantId, visitId, recording, condition and blockId: the same identifiers as the Results, Shots and Timeline sheets (recording is runId there). Its secondsSinceTestStart counts from this test's start marker, pauses included. monotonicTicks is the session clock, the same clock as monotonicTicks on the Shots sheet; the results workbook's Handoff sheet lists each test's start and end on that clock and its IMU file. Marks along the time axis are this test's shots: green hit, red miss, grey other. IMU rows are saved while a test, practice or the walkthrough's target scene runs.</p></details>`;
+  }
+  function applyMotionHover() {
+    const readout = $('motionReadout');
+    if (!readout) return;
+    const data = motionCurrent(), plots = [...document.querySelectorAll('#motionPlots svg.motion-plot')];
+    if (!data || !data.t.length || motionHover === null) {
+      for (const svg of plots) svg.querySelector('.motion-cursor').setAttribute('visibility', 'hidden');
+      html('motionReadout', data?.t.length ? '<span class="subtle">Move the pointer over a graph to read the values at that time.</span>' : '');
+      return;
+    }
+    let low = 0, high = data.t.length - 1;
+    while (high - low > 1) { const middle = (low + high) >> 1; if (data.t[middle] < motionHover) low = middle; else high = middle; }
+    const i = Math.abs(data.t[low] - motionHover) <= Math.abs(data.t[high] - motionHover) ? low : high;
+    // Over a gap the cursor follows the pointer and the readout says there is nothing to read.
+    const near = Math.abs(data.t[i] - motionHover) <= Math.max(data.columnSeconds * 1.5, 0.1), time = near ? data.t[i] : motionHover;
+    for (const svg of plots) {
+      const scale = motionScale(data, svg.dataset.axis), cursor = svg.querySelector('.motion-cursor'), dot = cursor.querySelector('circle');
+      cursor.setAttribute('visibility', 'visible');
+      cursor.querySelector('line').setAttribute('x1', scale.x(time)); cursor.querySelector('line').setAttribute('x2', scale.x(time));
+      dot.setAttribute('visibility', near ? 'inherit' : 'hidden');
+      if (near) { dot.setAttribute('cx', scale.x(time)); dot.setAttribute('cy', scale.y(data[svg.dataset.axis].mean[i])); }
+    }
+    const unit = motionSources[data.source]?.unit || '';
+    const shot = motionShots(data).reduce((best, item) => !best || Math.abs(item.seconds - time) < Math.abs(best.seconds - time) ? item : best, null);
+    const shotNear = shot && Math.abs(shot.seconds - time) <= Math.max(data.columnSeconds * 1.5, 0.25);
+    const cell = (label, value, note, color) => `<div><span>${esc(label)}</span><strong${color ? ` style="color:${color}"` : ''}>${esc(value)}</strong><small>${esc(note)}</small></div>`;
+    html('motionReadout', cell(motionRange === 'test' ? 'Time in this test' : 'Time in recording', seconds(time, 2), near ? `average over ${tidy(data.columnSeconds)} s` : 'no data at this time') +
+      ['x','y','z'].map(axis => near ? cell(axis.toUpperCase() + (unit ? ` (${unit})` : ''), tidy(data[axis].mean[i]), `${tidy(data[axis].min[i])} to ${tidy(data[axis].max[i])}`, motionColors[axis]) : cell(axis.toUpperCase(), '—', '', motionColors[axis])).join('') +
+      cell('Nearest shot', shotNear ? `#${shot.number} · ${shot.outcome}` : '—', shotNear ? `at ${seconds(shot.seconds, 2)}${motionRange === 'test' ? '' : ' · ' + shot.blockId}` : 'none at this time'));
   }
   function renderMotion() {
-    if (!$('headMotion')) return;
-    const source = motionSources[motionSource], current = motionData && motionDataKey === motionKey() ? motionData : null;
+    if (!$('motionPlots')) return;
+    const source = motionSources[motionSource()], current = motionCurrent(), attempt = motionAttempt(), record = currentRecord();
     let status = motionMessage, plots = '';
-    if (!motionMessage && !current) status = motionOpen ? 'Loading…' : '';
-    if (current) {
-      if (!current.t.length) status = `${current.file} has no rows to draw yet.`;
+    if (!motionQuery()) status = 'This test has no start marker (it was skipped or never started), so there is no interval to show. Choose Whole recording.';
+    else if (!motionMessage && !current) status = 'Loading…';
+    else if (current) {
+      const origin = motionRange === 'test' ? "this test's start marker" : "the recording's first tracking sample";
+      if (!current.t.length) status = `${current.file} has no rows in this range${motionSource() === 'position' ? '' : '. IMU rows are saved only while a test, practice or the target scene runs'}.`;
       else {
-        status = `${source.label} · ${current.file} · ${number(current.samples, 0)} samples · time is seconds since the recording's first tracking sample · ${motionActive() ? 'updating live' : 'recording finished'}. ${source.note}${current.skippedRows ? ` ${number(current.skippedRows, 0)} rows with non-numeric values are not drawn.` : ''} Line: mean; band: lowest to highest value in each ${tidy(current.columnSeconds)} s step.`;
-        plots = `<div class="rate-chart">${['x','y','z'].map(axis => motionPlot(axis, current, source)).join('')}</div>`;
+        status = `${source.label} · ${current.file} · time is seconds since ${origin} · ${motionLive() ? 'updating live' : 'not changing'}. ${source.note}${current.skippedRows ? ` ${number(current.skippedRows, 0)} rows with non-numeric values are not drawn.` : ''} Line: mean; band: lowest to highest value in each ${tidy(current.columnSeconds)} s step.`;
+        const shots = motionShots(current);
+        plots = `<div class="rate-chart">${['x','y','z'].map(axis => motionPlot(axis, current, source, shots)).join('')}</div>`;
       }
     }
     $('motionStatus').textContent = status;
     html('motionPlots', plots);
+    applyMotionHover();
+    const exportable = !!record && !motionActive() && imuFiles(currentReview()).length > 0 && !state?.data?.busy && !requestBusy;
+    $('imuExportTest').disabled = !exportable || typeof attempt?.startTicks !== 'number';
+    $('imuExportAll').disabled = !exportable;
   }
   async function loadMotion() {
-    if (motionBusy || !visible || !motionOpen || !session) return;
-    const run = motionRun(), key = motionKey(), active = motionActive();
-    if (!run) return;
-    // A finished recording is read once more after its last live read, then left alone.
-    if (key === motionLoadedKey && !active && !motionLoadedWhileActive) return;
+    if (motionBusy || !visible || detailTab !== 'imu' || !session || !$('motionPlots')) return;
+    const query = motionQuery(), key = motionKey(), live = motionLive();
+    if (!query) return;
+    // Data that has stopped changing is read once more after its last live read, then left alone.
+    if (key === motionLoadedKey && !live && !motionLoadedLive) return;
     motionBusy = true;
     try {
-      const response = await fetch(`/api/motion?run=${encodeURIComponent(run)}&source=${encodeURIComponent(motionSource)}&window=${motionWindow}`, {headers:{'X-Elts-Token':token}, cache:'no-store'});
+      const response = await fetch('/api/motion?' + query, {headers:{'X-Elts-Token':token}, cache:'no-store'});
       if (!response.ok) throw new Error('the station answered ' + response.status);
       const result = await response.json();
       if (key !== motionKey()) return;
       if (result.ok) { motionData = result; motionDataKey = key; motionMessage = ''; }
-      else { motionData = null; motionMessage = result.message || 'Graph data is unavailable.'; }
-      motionLoadedKey = key; motionLoadedWhileActive = active;
+      else { motionData = null; motionMessage = (result.message || 'Graph data is unavailable.') + (motionSource() === 'position' ? '' : ' Choose Head position to see the tracked head instead.'); }
+      motionLoadedKey = key; motionLoadedLive = live;
     } catch (error) {
-      if (key === motionKey()) { motionMessage = 'Graph data could not be loaded: ' + error.message; motionLoadedKey = key; motionLoadedWhileActive = active; }
+      if (key === motionKey()) { motionMessage = 'Graph data could not be loaded: ' + error.message; motionLoadedKey = key; motionLoadedLive = live; }
     } finally { motionBusy = false; renderMotion(); }
   }
   setInterval(loadMotion, motionRefreshMs);
@@ -217,6 +292,9 @@ window.createDataViewer = ({command, refresh, escapeHtml: esc, token}) => {
     if (button.id === 'downloadReview') downloadReview();
     if (button.id === 'dataExportRaw') act('exportSessionRaw', {id:session, recovery:button.dataset.recovery === 'true'});
     if (button.id === 'dataExportImu') act('exportSessionImu', {id:session});
+    if (button.id === 'imuExportTest') act('exportImuTests', {id:session, block:taskId});
+    if (button.id === 'imuExportAll') act('exportImuTests', {id:session});
+    if (button.dataset.detailTab === 'imu') loadMotion();
     if (button.id === 'dataVerify') act('verifyRecording', {id:session, participant:selected});
     if (button.id === 'dataLoadRows') {page = 0; loadRows();}
     if (button.id === 'dataPrevious') {page = Math.max(0, page - 1); loadRows();}
@@ -226,15 +304,21 @@ window.createDataViewer = ({command, refresh, escapeHtml: esc, token}) => {
     if (event.target.id === 'dataSession') {session = event.target.value; taskId = ''; page = 0; if (stream.endsWith('.csv')) stream = 'events.ndjson'; detailPage = 0; profileSignature = ''; rowsSignature = ''; render(state);}
     if (event.target.id === 'shotOutcome') {outcome = event.target.value; detailPage = 0; renderTasks(currentReview());}
     if (event.target.id === 'dataStream') {stream = event.target.value; page = 0; loadRows();}
-    if (event.target.id === 'motionSource') {motionSource = event.target.value; motionMessage = ''; renderMotion(); loadMotion();}
-    if (event.target.id === 'motionWindow') {motionWindow = Number(event.target.value); motionMessage = ''; renderMotion(); loadMotion();}
+    if (event.target.id === 'motionSource' || event.target.id === 'motionRange') {
+      if (event.target.id === 'motionSource') motionChoice = event.target.value; else motionRange = event.target.value;
+      motionMessage = ''; motionHover = null; renderMotion(); loadMotion();
+    }
   });
-  // toggle does not bubble, so listen while it is captured on the way down.
-  $('dataProfile').addEventListener('toggle', event => {
-    if (event.target.id !== 'headMotion') return;
-    motionOpen = event.target.open; motionLoadedKey = ''; motionMessage = '';
-    renderMotion(); loadMotion();
-  }, true);
+  // Hovering any of the three graphs moves one cursor across all of them and fills the readout.
+  $('dataProfile').addEventListener('pointermove', event => {
+    const svg = event.target.closest?.('svg.motion-plot'), data = motionCurrent();
+    if (!svg || !data) { if (motionHover !== null) { motionHover = null; applyMotionHover(); } return; }
+    const box = svg.getBoundingClientRect(), [t0, t1] = motionSpan(data);
+    const position = ((event.clientX - box.left) / box.width * plotBox.W - plotBox.L) / (plotBox.W - plotBox.L - plotBox.R);
+    motionHover = t0 + Math.min(1, Math.max(0, position)) * (t1 - t0);
+    applyMotionHover();
+  });
+  $('dataProfile').addEventListener('pointerleave', () => { if (motionHover !== null) { motionHover = null; applyMotionHover(); } });
   $('dataProfile').addEventListener('input', event => {
     if (event.target.id === 'chartTime') inspectChart(Number(event.target.value));
   });
@@ -361,12 +445,13 @@ window.createDataViewer = ({command, refresh, escapeHtml: esc, token}) => {
       return;
     }
     const taskButtons = attempts.map((task, i) => `<button type="button" class="task-choice" data-task-id="${esc(task.blockId)}"><small>ATTEMPT ${i + 1}</small><strong>${esc(conditions[task.condition] || task.condition)}</strong><span>${esc(task.status)} · ${number(task.activeSeconds)} s</span></button>`).join('');
-    const tabs = [['overview','Overview'],['timeline','Timeline'],['shots','Shots'],['guide','Metric guide']].map(([key,label]) => `<button type="button" data-detail-tab="${key}">${label}</button>`).join('');
+    const tabs = [['overview','Overview'],['timeline','Timeline'],['shots','Shots'],['imu','IMU data'],['guide','Metric guide']].map(([key,label]) => `<button type="button" data-detail-tab="${key}">${label}</button>`).join('');
     let body = '';
     if (detailTab === 'overview') body = `<div class="metric-grid rates">${metric('Hits per second',a.hitsPerSecond,'hits/s',`${number(a.hits,0)} hit shots`)}${metric('Shots per second',a.shotsPerSecond,'shots/s',`${number(a.shots,0)} accepted shots`)}${metric('Misses per second',a.missesPerSecond,'misses/s',`${number(a.misses,0)} missed shots`)}${metric('Accuracy',a.accuracyPercent,'%', 'Hit shots ÷ accepted shots')}</div>${rateChart(a.seconds || [])}<h4>Shot precision</h4><div class="metric-grid">${metric('Mean shot error',a.meanShotErrorDeg,'°','Angle from target center')}${metric('95th percentile error',a.p95ShotErrorDeg,'°','95% of measured shot errors at or below')}${metric('Mean miss distance',a.meanMissOffsetMm,'mm','Target center to bore ray · misses only')}</div><h4>Aim stability & movement</h4><div class="metric-grid">${metric('Aim error variance',a.aimErrorVarianceDeg2,'deg²','Variation in target angular error')}${metric('Mean aim speed',a.meanAimSpeedDegPerSecond,'°/s','Angular travel over observed time')}${metric('Aim speed variability',a.aimSpeedVariabilityDegPerSecond,'°/s','Variation in motion speed')}</div><div class="coverage-strip"><strong>Measurement coverage</strong><span>${number(a.shotGeometryCount,0)} / ${number(a.shots,0)} shots with geometry</span><span>${number(a.aimCoveragePercent)}% aim motion coverage</span><span>${number(a.validAimObservations,0)} / ${number(a.aimObservations,0)} valid aim observations</span></div>`;
     if (detailTab === 'overview') body += `<h4>Hit regions & weapon</h4><div class="metric-grid">${metric('Head hits',a.headHits,'','3 damage each')}${metric('Body hits',a.bodyHits,'','2 damage each')}${metric('Limb hits',a.limbHits,'','1 damage each')}${metric('Cover hits',a.coverHits,'','Blocked shots')}${metric('Targets down',a.targetKills,'','Health reached zero')}${metric('Damage dealt',a.damageDealt,'','Synthetic damage')}${metric('Reloads',a.reloads,'','Manual reloads')}${metric('Dry fires',a.dryFires,'','Empty magazine attempts')}</div>`;
     if (detailTab === 'timeline') body = `<p class="subtle">Active time excludes pauses and includes seconds with zero shots.</p>${rateChart(a.seconds || [])}${detailTable(a.seconds || [], [['second','Active second'],['exposureSeconds','Duration (s)'],['hitsPerSecond','Hits/s'],['shotsPerSecond','Shots/s'],['missesPerSecond','Misses/s'],['coverHits','Cover hits'],['meanAimErrorDeg','Aim error (°)']])}`;
     if (detailTab === 'shots') body = `<label for="shotOutcome">Shot outcome</label><select id="shotOutcome">${['All','Hit','Cover','Miss','Unknown'].map(value => `<option ${outcome === value ? 'selected' : ''}>${value}</option>`).join('')}</select><p class="subtle">Shot error uses the hit target or the nearest visible target ahead.</p>${detailTable((a.shotDetails || []).filter(s => outcome === 'All' || s.outcome === outcome), [['shotNumber','Shot'],['activeSeconds','Active time (s)'],['outcome','Outcome'],['magazineBefore','Ammo before'],['magazineAfter','Ammo after'],['targetId','Target'],['hitRegion','Region'],['damage','Damage'],['remainingHealth','Health left'],['coverId','Cover'],['angularErrorDeg','Error (°)'],['centerOffsetMm','Center offset (mm)'],['edgeClearanceMm','Edge clearance (mm)'],['referenceTargetId','Reference target']])}`;
+    if (detailTab === 'imu') body = motionTab(a);
     if (detailTab === 'guide') body = `<dl class="metric-guide"><dt>Rates & accuracy</dt><dd>Rates divide accepted shots, hit shots or misses by active task seconds. Accuracy is hit shots ÷ shots. Trigger lockout and invalid tracking are excluded.</dd><dt>Shot error & distance</dt><dd>Angular error measures the angle to the target center. Center offset is the perpendicular distance from the center to the forward bore ray, in millimetres. Edge clearance subtracts target radius, with a minimum of zero.</dd><dt>Aim variance</dt><dd>Sample variance (n−1) of target angular error, in squared degrees. Includes target switching. At least two valid observations with a reference target are needed.</dd><dt>Erratic aim</dt><dd>Aim speed variability is the duration-weighted standard deviation of angular speed. Together with mean speed and variance, it describes movement without assigning an arbitrary good/bad score. Deliberate target transitions can also increase it.</dd><dt>Coverage & gaps</dt><dd>Aim telemetry uses a configured frame cadence. Motion metrics never bridge pauses, invalid observations or excessive gaps. Low coverage limits interpretation; full raw tracking remains available.</dd><dt>Unavailable values</dt><dd>A dash means unavailable, including shots without geometry, tasks with no shots, skipped tasks and insufficient observations. Excel leaves these cells blank and SQL uses NULL.</dd></dl>`;
     // Keep navigation nodes in place even when a local selection changes. This
     // preserves keyboard focus and makes repeated/held presses reliable.
@@ -383,6 +468,7 @@ window.createDataViewer = ({command, refresh, escapeHtml: esc, token}) => {
     html('taskDetailBody', body);
     mountChart(a.seconds || []);
     lastTaskRender = {element, review, taskId, tab:detailTab, page:detailPage, outcome};
+    renderMotion();
   }
   // Detailed historical records travel only when Data is visible and its
   // revision changes. Live status always takes precedence over stored details.
@@ -477,7 +563,7 @@ window.createDataViewer = ({command, refresh, escapeHtml: esc, token}) => {
       profileSignature = signature; rowsSignature = '';
       renderedReviewText = reviewText;
       const review = reviewOf(record);
-      html('dataProfile', `<div class="data-heading"><div><h2>${esc(profile.participant.code)}</h2></div><div class="data-actions"><button id="dataRemoveParticipant" class="danger-btn">Remove participant data</button></div></div><label for="dataSession">Visit and recording</label><select id="dataSession">${sessionOptions(sessions, data.activeDirectory, data.closedPendingDirectory)}</select><div class="data-actions"><button id="downloadReview" class="ghost-btn">Review CSV</button><button id="dataVerify" class="ghost-btn">Verify checksums</button><button id="dataExportRaw" class="ghost-btn" data-recovery="${record?.finalized !== '1'}">${record?.finalized === '1' ? 'Raw archive' : 'Recovery copy'}</button><button id="dataExportImu" class="ghost-btn" title="Head tracker accelerometer and gyroscope samples as CSV">Head IMU CSV</button><button id="dataRemoveRun" class="danger-btn">Remove selected run</button></div><p class="subtle">Development recording · Study score unavailable. File checksums: ${esc(record?.integrityStatus || 'Unchecked')}${record?.integrityCheckedUtc ? ` · ${esc(date(record.integrityCheckedUtc))}` : ''}.${review.lastCheckpoint ? ` Last checkpoint · ${esc(review.lastCheckpoint.condition)} · ${esc(date(review.lastCheckpoint.savedUtc))}.` : ''}</p>${imuSummary(review) ? `<p class="subtle">${esc(imuSummary(review))}</p>` : ''}${analysisSummary(record)}<section id="taskExplorer" aria-label="Task results"></section><h3>Session notes</h3><ul class="data-notes">${(review.notes || []).map(note => note.text).filter(Boolean).map(text => `<li>${esc(noteLabel(text))}</li>`).join('') || '<li>No session notes.</li>'}</ul>${motionSection()}<details><summary>Explore original records</summary><p>Only complete records are shown.</p><label for="dataStream">Record stream</label><select id="dataStream">${['events.ndjson','samples.ndjson','targets.ndjson','session-summary.json',...imuFiles(review).map(item => item.file)].map(s => `<option ${s === stream ? 'selected' : ''}>${esc(s)}</option>`).join('')}</select><button id="dataLoadRows" class="ghost-btn">Load records</button><pre id="dataRawRows">Choose Load records.</pre><div class="data-actions"><button id="dataPrevious" class="ghost-btn" disabled>Previous</button><span id="dataPage">Page 1</span><button id="dataNext" class="ghost-btn" disabled>Next</button></div></details>`);
+      html('dataProfile', `<div class="data-heading"><div><h2>${esc(profile.participant.code)}</h2></div><div class="data-actions"><button id="dataRemoveParticipant" class="danger-btn">Remove participant data</button></div></div><label for="dataSession">Visit and recording</label><select id="dataSession">${sessionOptions(sessions, data.activeDirectory, data.closedPendingDirectory)}</select><div class="data-actions"><button id="downloadReview" class="ghost-btn">Review CSV</button><button id="dataVerify" class="ghost-btn">Verify checksums</button><button id="dataExportRaw" class="ghost-btn" data-recovery="${record?.finalized !== '1'}">${record?.finalized === '1' ? 'Raw archive' : 'Recovery copy'}</button><button id="dataExportImu" class="ghost-btn" title="Head tracker accelerometer and gyroscope samples as CSV">Head IMU CSV</button><button id="dataRemoveRun" class="danger-btn">Remove selected run</button></div><p class="subtle">Development recording · Study score unavailable. File checksums: ${esc(record?.integrityStatus || 'Unchecked')}${record?.integrityCheckedUtc ? ` · ${esc(date(record.integrityCheckedUtc))}` : ''}.${review.lastCheckpoint ? ` Last checkpoint · ${esc(review.lastCheckpoint.condition)} · ${esc(date(review.lastCheckpoint.savedUtc))}.` : ''}</p>${imuSummary(review) ? `<p class="subtle">${esc(imuSummary(review))}</p>` : ''}${analysisSummary(record)}<section id="taskExplorer" aria-label="Task results"></section><h3>Session notes</h3><ul class="data-notes">${(review.notes || []).map(note => note.text).filter(Boolean).map(text => `<li>${esc(noteLabel(text))}</li>`).join('') || '<li>No session notes.</li>'}</ul><details><summary>Explore original records</summary><p>Only complete records are shown.</p><label for="dataStream">Record stream</label><select id="dataStream">${['events.ndjson','samples.ndjson','targets.ndjson','session-summary.json',...imuFiles(review).map(item => item.file)].map(s => `<option ${s === stream ? 'selected' : ''}>${esc(s)}</option>`).join('')}</select><button id="dataLoadRows" class="ghost-btn">Load records</button><pre id="dataRawRows">Choose Load records.</pre><div class="data-actions"><button id="dataPrevious" class="ghost-btn" disabled>Previous</button><span id="dataPage">Page 1</span><button id="dataNext" class="ghost-btn" disabled>Next</button></div></details>`);
     }
     renderTasks(currentReview());
     $('dataRemoveParticipant').disabled = data.busy || requestBusy;

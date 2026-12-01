@@ -573,3 +573,11 @@ input[type="range"] { padding:0; margin:0; }
 .planned-tests { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:.55rem; padding-left:1.5rem; }
 .planned-tests li { font-variant-numeric:tabular-nums; }
 #plannedBreaks { margin:.8rem 0; }
+/* IMU data tab: one cursor across the X, Y and Z graphs, and the values under it. */
+.motion-plot { cursor:crosshair; touch-action:pan-y; }.motion-plot + .motion-plot { margin-top:6px; }
+.motion-cursor line { stroke:var(--text); stroke-width:1; stroke-dasharray:4 3; }.motion-cursor circle { stroke:var(--bg2); stroke-width:1.5; }
+.motion-readout { display:grid; grid-template-columns:repeat(5,minmax(0,1fr)); gap:12px; min-height:62px; margin:10px 0; }
+.motion-readout span,.motion-readout small { display:block; font-size:11px; color:var(--muted); }.motion-readout strong { display:block; margin:4px 0; font-size:20px; font-variant-numeric:tabular-nums; }
+.motion-readout>span { grid-column:1/-1; align-self:center; font-size:13px; }
+@media(max-width:760px) { .motion-readout { grid-template-columns:repeat(2,minmax(0,1fr)); } }
+.motion-controls { display:flex; flex-wrap:wrap; align-items:flex-end; gap:10px 16px; margin:12px 0; }.motion-controls label { display:block; margin-bottom:4px; }.motion-controls select { width:auto; min-width:230px; }

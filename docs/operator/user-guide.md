@@ -128,7 +128,7 @@ Click the small **Data** button at the top. It switches the dashboard to the par
 ![Data viewer showing a fictional participant profile, saved sessions, results and export controls.](images/user-guide/texas-tech/13-data-viewer.png)
 
 1. Find a participant by ID in the left panel. Reusing the same participant ID groups their sessions under one unique profile.
-2. Choose a recording under its visit, then an attempt. **Overview**, **Timeline**, **Shots** and **Metric guide** show results for that attempt. Expand **Explore original records** to page through the saved records.
+2. Choose a recording under its visit, then an attempt. **Overview**, **Timeline**, **Shots** and **Metric guide** show results for that attempt. **IMU data** graphs the head tracker's accelerometer, gyroscope or head position for that attempt as X, Y and Z against time (move the pointer over a graph to read values) and exports the attempt's IMU rows labelled with participant, condition and attempt. Expand **Explore original records** to page through the saved records.
 3. Click **Refresh** to index changed recordings. **Verify checksums** checks the selected closed recording against its saved closure summary and displays the result and time. **Rebuild index**, under **Export scope and index options**, rereads every recording and preserves exclusions.
 4. Expand **Standard 300-second analysis** to see the recording status and the visit summary. Each attempt shows its own reason. **Excluded** identifies a known issue such as an interrupted recording or flexible timing. **Needs analysis** means the offline analysis still needs to validate the raw files.
 

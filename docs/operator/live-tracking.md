@@ -170,10 +170,12 @@ left out keeps its default. The names and meanings are in `LiveTrackingSettings`
   are in the tracker's own axes and SteamVR's units, unconverted.
   `HeadImuRecording` events say whether the stream was available and how many
   rows each file holds. To get it: administrator **Data**, choose the participant
-  and recording, then **Head IMU CSV** and **Download export**. **Head movement
-  graphs** on the same page draws head position, accelerometer or gyroscope as
-  separate X, Y and Z graphs against time, live while a recording runs. Open the file in
-  Excel or any CSV reader. It is also inside **Raw archive**.
+  and recording, then **Head IMU CSV** and **Download export** for the whole
+  file, which is also inside **Raw archive**. For one test, choose the attempt
+  and open the **IMU data** tab: it graphs X, Y and Z against time (hover to read
+  values) and exports that test's rows, or every test's, labelled with
+  participant, visit, recording, condition and attempt. The files open in
+  Excel or any CSV reader.
 - `DevelopmentInputSource` says whether live tracking was driving the session.
 
 ## If something looks wrong

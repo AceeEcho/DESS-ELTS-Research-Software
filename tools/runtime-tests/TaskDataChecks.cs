@@ -85,7 +85,12 @@ internal static class TaskDataChecks
         Check((string)imuList[0]["file"]=="head-imu-A.csv" && (int)imuList[0]["samples"]==3 && (bool)imuList[0]["complete"] && (long)imuList[0]["bytes"]==5,"A closed IMU file carries its count and size");
         Check((string)imuList[1]["file"]=="head-imu-B.csv" && imuList[1]["samples"].Type==JTokenType.Null && !(bool)imuList[1]["complete"] && (long)imuList[1]["bytes"]==7,"A file without a closing event is listed as incomplete");
         Check(TaskDataReview.IsHeadImuFile("head-imu-LHR-1.csv") && !TaskDataReview.IsHeadImuFile("head-imu-x.json") && !TaskDataReview.IsHeadImuFile("..\\head-imu-x.csv") && !TaskDataReview.IsHeadImuFile("imu.csv"),"Head IMU file names");
+        var timed=(JArray)Fixture()["attempts"];
+        Check((long)timed[0]["startTicks"]==100_000_000 && (long)timed[0]["endTicks"]==225_000_000,"An attempt carries its start and end on the session clock, pauses included");
+        Check(timed[1]["startTicks"].Type==JTokenType.Null && timed[1]["endTicks"].Type==JTokenType.Null,"A skipped attempt has no interval");
+        Check(TaskDataReview.Build(new[]{Event("BlockMetadata",0),Event("BlockStarted",1)})["attempts"][0]["endTicks"].Type==JTokenType.Null,"A running attempt has no end yet");
         CheckHeadMotion(root);
+        CheckHeadImuExport(root);
         string exportRoot=Path.Combine(root,"metric-collection");var collection=new ParticipantCollection(exportRoot);
         collection.SaveParticipant("00123");
         collection.Import(folder,"00123","visit-A",result.ToString());
@@ -111,6 +116,8 @@ internal static class TaskDataChecks
             Check(Sheet(2).Descendants(ns+"row").Count()==5 && Sheet(3).Descendants(ns+"row").Count()==7,"Shots and timeline cover every participant");
             Check(results.Descendants(ns+"f").Count()==0 && results.Descendants(ns+"t").Any(t=>t.Value=="=SUM(1,2)"),"Participant text never becomes an Excel formula");
             Check(results.Descendants(ns+"t").Any(t=>t.Value=="00123"),"Excel preserves leading-zero participant code");
+            string handoffSheet=Sheet(6).ToString();
+            Check(handoffSheet.Contains("100000000") && handoffSheet.Contains("225000000") && handoffSheet.IndexOf("Imu",StringComparison.OrdinalIgnoreCase)>=0,"Handoff carries each test's interval and its head IMU file column");
             Check(results.Descendants(ns+"t").Any(t=>t.Value=="Visit Id") && results.Descendants(ns+"t").Any(t=>t.Value=="visit-A"),"Results sheet has a visit column");
             Check(!zip.Entries.Any(e=>{using(var reader=new StreamReader(e.Open()))return reader.ReadToEnd().Contains("Private Name");}),"Results export identifies participants by code, never name");
             Check(results.Descendants(ns+"autoFilter").Count()==1 && results.Descendants(ns+"pane").Count()==1,"Workbook filters and frozen headers");
@@ -171,8 +178,54 @@ internal static class TaskDataChecks
         Check((double)accel["x"]["mean"][0]==2 && (double)accel["z"]["mean"][0]==3 && (double)gyro["x"]["mean"][0]==4 && (double)gyro["z"]["max"][0]==8,"Accelerometer and gyroscope read their own columns");
         Check(Math.Abs((double)accel["t"][0]-1.01)<1e-9,"IMU time uses the same zero as head position");
         Check(Throws(()=>series.Json(folder,"other",0)) && Throws(()=>series.Json(folder,"position",-1)),"Unknown sources and time spans are refused");
+        // One test's interval: only its data, time measured from its start, and an axis that spans the whole test.
+        var test=JObject.Parse(series.Json(folder,"position",0,start+10_000_000,start+25_000_000));
+        Check(((JArray)test["t"]).Count==2 && (double)test["x"]["mean"][0]==5 && (double)test["x"]["mean"][1]==8,"An interval keeps only the data inside it");
+        Check(Math.Abs((double)test["t"][0]-0.01)<1e-9 && (long)test["originTicks"]==start+10_000_000 && (double)test["startSeconds"]==0 && Math.Abs((double)test["endSeconds"]-1.5)<1e-9,"Interval time starts at the test's start and the axis spans the whole test");
+        Check(((JArray)JObject.Parse(series.Json(folder,"position",0,start+3_000_000,start+4_000_000))["t"]).Count==0,"An interval with no data is empty, not an error");
+        Check(Throws(()=>series.Json(folder,"position",0,10,5)),"A reversed interval is refused");
     }
     private static bool Throws(Action action){try{action();return false;}catch(ArgumentException){return true;}}
+
+    // Per-test IMU exports. Invented rows: this checks which rows go to which test and how they
+    // are labelled, not any tracker or IMU.
+    private static void CheckHeadImuExport(string root)
+    {
+        string folder=Path.Combine(root,"7-imu-export"),exports=Path.Combine(root,"imu-exports");Directory.CreateDirectory(folder);Directory.CreateDirectory(exports);
+        Func<string,double,string,string,string> marker=(type,time,block,condition)=>Event(type,time,new JObject{["blockId"]=block,["condition"]=condition}).ToString(Newtonsoft.Json.Formatting.None)+"\n";
+        File.WriteAllText(Path.Combine(folder,"events.ndjson"),
+            marker("BlockMetadata",1,"WE_FT-attempt-01","WE_FT")+marker("BlockStarted",1,"WE_FT-attempt-01","WE_FT")+marker("BlockEnded",2,"WE_FT-attempt-01","WE_FT")+
+            marker("BlockSkipped",2.5,"NE_FT-attempt-01","NE_FT")+
+            marker("BlockMetadata",3,"WE_MT-attempt-01","WE_MT")+marker("BlockStarted",3,"WE_MT-attempt-01","WE_MT"));
+        File.WriteAllText(Path.Combine(folder,"participant.json"),"{\"participantId\":\"0042\",\"visitId\":\"visit-9\"}");
+        Check(Throws<IOException>(()=>HeadImuExport.Export(folder,exports,null)),"A recording without an IMU file cannot be exported");
+        const string header="monotonicTicks,steamVrSampleTimeSeconds,accelX,accelY,accelZ,gyroX,gyroY,gyroZ,offScaleFlags";
+        Func<long,string> row=ticks=>ticks+",5.5,1,2,3,4,5,6,0\n";
+        // Practice rows before the first test, rows in each test, a row between tests, and a cut-off final row.
+        File.WriteAllText(Path.Combine(folder,"head-imu-LHR-TEST.csv"),header+"\n"+row(5_000_000)+row(10_000_000)+row(15_000_000)+row(20_000_000)+row(25_000_000)+row(30_000_000)+row(31_000_000)+"32000000,5.5,1,2");
+        var tests=HeadImuExport.Tests(folder);
+        Check(tests.Count==2 && tests[0].BlockId=="WE_FT-attempt-01" && tests[0].Participant=="0042" && tests[0].Visit=="visit-9" && tests[0].Recording=="7-imu-export" && tests[0].StartTicks==10_000_000 && tests[0].EndTicks==20_000_000,"Tests carry their identity and interval; a skipped test is left out");
+        Check(tests[1].Condition=="WE_MT" && tests[1].EndTicks==null,"A test the recording stopped in has no end");
+        string one=HeadImuExport.Export(folder,exports,"WE_FT-attempt-01");
+        var lines=File.ReadAllLines(one);
+        Check(Path.GetFileName(one).StartsWith("head-imu_participant-0042_WE_FT-attempt-01_7-imu-export-") && one.EndsWith(".csv"),"A test export is named for its participant, test and recording");
+        Check(lines.Length==4 && lines[0]==HeadImuExport.IdentifyingColumns+","+header,"A test export has the identifying columns, then the original ones");
+        Check(lines[1]=="0042,visit-9,7-imu-export,WE_FT,WE_FT-attempt-01,0,10000000,5.5,1,2,3,4,5,6,0" && lines[2].StartsWith("0042,visit-9,7-imu-export,WE_FT,WE_FT-attempt-01,0.5,15000000,") && lines[3].Contains(",1,20000000,"),"Rows from the start to the end marker are kept unchanged behind their labels");
+        Check(Throws<IOException>(()=>HeadImuExport.Export(folder,exports,"NE_FT-attempt-01")),"A test that never started has no rows to select");
+        string all=HeadImuExport.Export(folder,exports,null);
+        using(var zip=ZipFile.OpenRead(all))
+        {
+            Func<string,string[]> entry=name=>{using(var reader=new StreamReader(zip.GetEntry(name).Open()))return reader.ReadToEnd().Split('\n').Where(line=>line.Length>0).ToArray();};
+            Check(Path.GetFileName(all).StartsWith("head-imu_participant-0042_7-imu-export-") && String.Join(",",zip.Entries.Select(e=>e.FullName))=="head-imu_participant-0042_WE_FT-attempt-01.csv,head-imu_participant-0042_WE_MT-attempt-01.csv,index.csv,README.txt","Every started test gets its own file, with an index");
+            Check(entry("head-imu_participant-0042_WE_FT-attempt-01.csv").Length==4,"The first test's file matches its single export");
+            var open=entry("head-imu_participant-0042_WE_MT-attempt-01.csv");
+            Check(open.Length==3 && open[1].Contains(",WE_MT,WE_MT-attempt-01,0,30000000,") && open[2].Contains(",31000000,"),"An unfinished test runs to the last complete row; the cut-off row is left out");
+            var index=entry("index.csv");
+            Check(index[0]==HeadImuExport.IndexColumns && index[1]=="0042,visit-9,7-imu-export,WE_FT,WE_FT-attempt-01,Completed,10000000,20000000,3,head-imu_participant-0042_WE_FT-attempt-01.csv,head-imu-LHR-TEST.csv" && index[2].Contains(",WE_MT-attempt-01,Started,30000000,,2,"),"The index lists each test with its interval, row count and file");
+        }
+        Check(File.ReadAllLines(Path.Combine(folder,"head-imu-LHR-TEST.csv")).Length==9 && Directory.GetFiles(exports,"*.pending").Length==0,"The recording's file is untouched and no partial export is left behind");
+    }
+    private static bool Throws<T>(Action action) where T:Exception{try{action();return false;}catch(T){return true;}}
 
     private static void CheckAnalysisScreen(string root)
     {

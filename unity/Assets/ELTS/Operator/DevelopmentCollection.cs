@@ -44,7 +44,7 @@ namespace Elts.Operator
         /// administrator server's request threads, so it touches only the files of the named
         /// run folder, which must sit directly inside the collection folder.
         /// </summary>
-        public string HeadMotionJson(string run,string source,double windowSeconds)
+        public string HeadMotionJson(string run,string source,double windowSeconds,long fromTicks=-1,long toTicks=-1)
         {
             string root=collection?.Root??throw new InvalidOperationException("Data is still loading. Please wait.");
             Elts.Logging.LoggingRunDirectory.ValidateRunId(run);
@@ -52,7 +52,7 @@ namespace Elts.Operator
             if(Path.GetFileName(run)!=run || !String.Equals(Path.GetDirectoryName(directory),root.TrimEnd(Path.DirectorySeparatorChar,Path.AltDirectorySeparatorChar),StringComparison.OrdinalIgnoreCase) ||
                 !File.Exists(Path.Combine(directory,"events.ndjson")))
                 throw new IOException("Select a saved recording.");
-            return headMotion.Json(directory,source,windowSeconds);
+            return headMotion.Json(directory,source,windowSeconds,fromTicks,toTicks);
         }
 
         /// <summary>
@@ -60,7 +60,7 @@ namespace Elts.Operator
         /// exactly these, so a new action is listed here once, next to its handler.
         /// </summary>
         public static readonly string[] CollectionActions={"wipeDataset","removeParticipant","removeRun","refreshData","viewParticipant","viewDataRows",
-            "previewResults","verifyRecording","exportResults","exportSessionRaw","exportSessionImu"};
+            "previewResults","verifyRecording","exportResults","exportSessionRaw","exportSessionImu","exportImuTests"};
 
         public void InitializeCollection()
         {
@@ -161,6 +161,18 @@ namespace Elts.Operator
                     collectionExport=await Task.Run(()=>ExportHeadImu(directory,collection!.ExportsFolder()));
                     collectionMessage="Head IMU export ready. Use Download export to save a copy.";
                 }
+                else if(action=="exportImuTests")
+                {
+                    // One test's labelled IMU rows as a CSV, or (with no block) every test's as a ZIP with an index.
+                    collectionExport="";
+                    string sessionId=(string?)command["id"]??"";
+                    string? block=(string?)command["block"];
+                    if(String.IsNullOrEmpty(block))block=null;
+                    string directory=await Task.Run(()=>collection!.SessionDirectory(sessionId));
+                    if(recording?.IsOpen==true && String.Equals(recording.RunDirectory,directory,StringComparison.OrdinalIgnoreCase))throw new IOException("Finish this recording before exporting its head IMU data.");
+                    collectionExport=await Task.Run(()=>HeadImuExport.Export(directory,collection!.ExportsFolder(),block));
+                    collectionMessage=(block!=null?"Head IMU rows for "+block:"Head IMU rows for every test")+" ready. Use Download export to save a copy.";
+                }
                 else if(action=="verifyRecording")
                 {
                     string id=(string?)command["id"]??"";
@@ -201,7 +213,7 @@ namespace Elts.Operator
             {
                 // Export progress and errors use the lightweight live status.
                 // Preparing a download leaves the historical payload unchanged.
-                if(action!="previewResults" && action!="exportResults" && action!="exportSessionRaw" && action!="exportSessionImu")collectionRevision++;
+                if(action!="previewResults" && action!="exportResults" && action!="exportSessionRaw" && action!="exportSessionImu" && action!="exportImuTests")collectionRevision++;
                 removingDataset=false;collectionGate.Release();
             }
         }

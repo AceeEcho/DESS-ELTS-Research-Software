@@ -166,11 +166,17 @@ namespace Elts.Operator
                     string[] manifest={"participantCode","visitId","sessionId","runId","recordingFinalized","modifiedUtc","integrityStatus","integrityCheckedUtc","metricsVersion","scope","fromDate","throughDate","analysisEligibility","analysisReason","visitEligibility","visitAnalysisReason"};
                     var sources=db.Rows("SELECT p.code,s.visitId,s.id,s.directory,s.finalized,s.modifiedUtc,s.integrityStatus,s.integrityCheckedUtc,r.analysisEligibility,r.analysisReason,v.visitEligibility,v.visitAnalysisReason FROM sessions s JOIN participants p ON p.id=s.participantId JOIN recording_analysis r ON r.sessionId=s.id JOIN visit_analysis v ON v.participantId=s.participantId AND v.visitId=s.visitId JOIN export_sessions e ON e.id=s.id ORDER BY p.code,s.visitId,s.id");
                     sheets.Add(new CollectionWorkbook.Sheet("Recordings",manifest,sources.Select(r=>new[]{r["code"],r["visitId"],r["id"],Path.GetFileName(r["directory"]),r["finalized"],r["modifiedUtc"],r["integrityStatus"],r["integrityCheckedUtc"],TaskDataReview.Version,scope,from,through,r["analysisEligibility"],r["analysisReason"],r["visitEligibility"],r["visitAnalysisReason"]})));
-                    const string handoffSql="SELECT t.participantCode,t.visitId,t.sessionId,t.blockId,t.condition,s.directory FROM task_results t JOIN sessions s ON s.id=t.sessionId JOIN export_sessions e ON e.id=s.id ORDER BY t.participantCode,t.visitId,t.sessionId,t.blockId";
-                    string[] handoff={"participantCode","visitId","sessionId","runId","blockId","condition","heartRateFile","eyeTrackingFile","questionnaireId","clockMappingStatus"};
+                    // headImuFile and the test's interval come from the saved review. The interval is on the session
+                    // clock, the monotonicTicks of the IMU file and of the Shots sheet, so no clock mapping is involved.
+                    const string handoffSql="SELECT t.participantCode,t.visitId,t.sessionId,t.blockId,t.condition,s.directory,"+
+                        "COALESCE((SELECT group_concat(json_extract(f.value,'$.file'),';') FROM json_each(s.review,'$.headImu.files') f),'') AS headImuFile,"+
+                        "COALESCE((SELECT json_extract(a.value,'$.startTicks') FROM json_each(s.review,'$.attempts') a WHERE json_extract(a.value,'$.blockId')=t.blockId),'') AS testStartTicks,"+
+                        "COALESCE((SELECT json_extract(a.value,'$.endTicks') FROM json_each(s.review,'$.attempts') a WHERE json_extract(a.value,'$.blockId')=t.blockId),'') AS testEndTicks "+
+                        "FROM task_results t JOIN sessions s ON s.id=t.sessionId JOIN export_sessions e ON e.id=s.id ORDER BY t.participantCode,t.visitId,t.sessionId,t.blockId";
+                    string[] handoff={"participantCode","visitId","sessionId","runId","blockId","condition","headImuFile","testStartTicks","testEndTicks","heartRateFile","eyeTrackingFile","questionnaireId","clockMappingStatus"};
                     // Collaborators populate these references on a working copy after collection.
                     // Missing files and an unmapped clock must never imply a synchronized observation.
-                    sheets.Add(new CollectionWorkbook.Sheet("Handoff",handoff,db.Rows(handoffSql).Select(r=>new[]{r["participantCode"],r["visitId"],r["sessionId"],Path.GetFileName(r["directory"]),r["blockId"],r["condition"],"","","","Unmapped"})));
+                    sheets.Add(new CollectionWorkbook.Sheet("Handoff",handoff,db.Rows(handoffSql).Select(r=>new[]{r["participantCode"],r["visitId"],r["sessionId"],Path.GetFileName(r["directory"]),r["blockId"],r["condition"],r["headImuFile"],r["testStartTicks"],r["testEndTicks"],"","","","Unmapped"})));
                     CollectionWorkbook.Write(destination,sheets);
                     db.Execute("COMMIT");
                 }

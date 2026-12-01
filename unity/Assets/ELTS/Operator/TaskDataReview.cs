@@ -13,6 +13,11 @@ namespace Elts.Operator
     {
         public const string Version="elts.task-metrics.v1";
         public const string AnalysisScreenVersion="standard-interval.v1";
+        /// <summary>
+        /// Changes when a review gains fields that do not alter any metric, so recordings indexed
+        /// before the change are read again. 2: each attempt's startTicks and endTicks.
+        /// </summary>
+        public const string ReviewRevision="review.2";
         public const string NeedsAnalysis="Needs analysis";
         public const string OfflineChecks="Run the offline analysis to validate schemas, counts and timing across the recording.";
         public static readonly string[] SummaryColumns={"blockId","condition","status","activeSeconds","hits","shots","misses","headHits","bodyHits","limbHits","coverHits","targetKills","damageDealt","magazineCapacity","reloads","dryFires","hitsPerSecond","shotsPerSecond","missesPerSecond","accuracyPercent","meanShotErrorDeg","p95ShotErrorDeg","meanShotOffsetMm","meanMissOffsetMm","aimErrorVarianceDeg2","meanAimErrorDeg","meanAimSpeedDegPerSecond","aimSpeedVariabilityDegPerSecond","aimPathDeg","aimObservedSeconds","aimCoveragePercent","aimObservations","validAimObservations","shotGeometryCount","reason","metricsVersion","scoreStatus"};
@@ -212,6 +217,8 @@ namespace Elts.Operator
             private readonly Dictionary<int,Moments> binAim=new Dictionary<int,Moments>();
             private readonly Moments aimError=new Moments();
             private long? segmentStart;private double accumulated,lastActive;
+            // Session-clock ticks of the first BlockStarted and of BlockEnded or BlockAborted; pauses lie between them.
+            private long? firstStart,ended;
             private bool started,closed;
             private JObject? previousAim;
             private double path,observedTime,speedSquaredTime;
@@ -222,7 +229,8 @@ namespace Elts.Operator
             private double Active(long ticks)=>accumulated+(segmentStart.HasValue?Math.Max(0,(ticks-segmentStart.Value)/(double)TimeSpan.TicksPerSecond):0);
             public void Accept(string type,long ticks,JObject p)
             {
-                if(type=="BlockStarted"){started=true;segmentStart=ticks;}
+                if(type=="BlockStarted"){started=true;segmentStart=ticks;firstStart??=ticks;}
+                if((type=="BlockEnded" || type=="BlockAborted") && started)ended??=ticks;
                 if(type=="WeaponConfigured")Result["magazineCapacity"]=p["magazineCapacity"]?.DeepClone();
                 double active=Active(ticks);
                 if(started && !closed)lastActive=Math.Max(lastActive,active);
@@ -321,6 +329,8 @@ namespace Elts.Operator
                     Put(bin,"meanAimErrorDeg",binAim.TryGetValue(i,out var values)?values.Average:null);seconds.Add(bin);
                 }
                 Result["seconds"]=seconds;Result["shotDetails"]=shots;
+                Result["startTicks"]=firstStart.HasValue?JToken.FromObject(firstStart.Value):JValue.CreateNull();
+                Result["endTicks"]=ended.HasValue?JToken.FromObject(ended.Value):JValue.CreateNull();
                 return Result;
             }
         }

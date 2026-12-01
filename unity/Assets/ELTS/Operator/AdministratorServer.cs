@@ -75,10 +75,11 @@ namespace Elts.Operator
             worker=new Thread(Serve){IsBackground=true,Name="ELTS administrator loopback"};worker.Start();
         }
         /// <summary>
-        /// Head movement graph data: (run folder name, source, window seconds) to JSON. Called on
-        /// request threads, straight from the files, so graphs refresh without waiting for a Unity frame.
+        /// Head movement graph data: (run folder name, source, window seconds, from ticks, to ticks) to JSON;
+        /// a negative tick bound is open. Called on request threads, straight from the files, so graphs
+        /// refresh without waiting for a Unity frame.
         /// </summary>
-        public Func<string,string,double,string>? HeadMotion;
+        public Func<string,string,double,long,long,string>? HeadMotion;
         public void PublishState(string json)=>Volatile.Write(ref state,Encoding.UTF8.GetBytes(json));
         public void PublishCollection(string json)=>Volatile.Write(ref collection,Encoding.UTF8.GetBytes(json));
         public void PublishProfiles(string json)=>Volatile.Write(ref profiles,Encoding.UTF8.GetBytes(json));
@@ -181,7 +182,7 @@ namespace Elts.Operator
                 if(route=="/api/data"){Respond(stream,200,"application/json",Volatile.Read(ref collection));return;}
                 if(route=="/api/motion")
                 {
-                    string run="",source="position",window="0";
+                    string run="",source="position",window="0";long fromTicks=-1,toTicks=-1;
                     int query=request[1].IndexOf('?');
                     if(query>=0)
                         foreach(string part in request[1].Substring(query+1).Split('&'))
@@ -189,13 +190,15 @@ namespace Elts.Operator
                             int equals=part.IndexOf('=');if(equals<0)continue;
                             string name=part.Substring(0,equals),value=Uri.UnescapeDataString(part.Substring(equals+1));
                             if(name=="run")run=value;else if(name=="source")source=value;else if(name=="window")window=value;
+                            else if(name=="from" && !Int64.TryParse(value,out fromTicks))fromTicks=-1;
+                            else if(name=="to" && !Int64.TryParse(value,out toTicks))toTicks=-1;
                         }
                     string motion;
                     try
                     {
                         if(HeadMotion==null || !Double.TryParse(window,System.Globalization.NumberStyles.Float,System.Globalization.CultureInfo.InvariantCulture,out double seconds))
                             throw new ArgumentException("Graph data is unavailable.");
-                        motion=HeadMotion(run,source,seconds);
+                        motion=HeadMotion(run,source,seconds,fromTicks,toTicks);
                     }
                     catch(Exception error) when(error is IOException || error is ArgumentException || error is InvalidOperationException || error is UnauthorizedAccessException)
                     {motion=Newtonsoft.Json.JsonConvert.SerializeObject(new{ok=false,message=error.Message});}

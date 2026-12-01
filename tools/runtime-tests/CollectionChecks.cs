@@ -154,10 +154,11 @@ internal static class CollectionChecks
                 Check(response.Content.ReadAsByteArrayAsync().Result.SequenceEqual(File.ReadAllBytes(exported)),"Downloaded bytes match export");
                 Check((int)client.GetAsync(server.Origin+"/api/download/not-registered?token="+server.Token).Result.StatusCode==404,"Arbitrary file downloads rejected");
                 // Head movement graph data is served straight from the request thread, behind the same token.
-                string asked="";server.HeadMotion=(run,source,seconds)=>{asked=run+"|"+source+"|"+seconds;if(run=="bad")throw new IOException("Select a saved recording.");return "{\"ok\":true}";};
+                string asked="";server.HeadMotion=(run,source,seconds,from,to)=>{asked=run+"|"+source+"|"+seconds+"|"+from+"|"+to;if(run=="bad")throw new IOException("Select a saved recording.");return "{\"ok\":true}";};
                 Check((int)client.GetAsync(server.Origin+"/api/motion?run=a").Result.StatusCode==403,"Graph data requires the station token");
                 Func<string,string> motion=query=>{using(var message=new HttpRequestMessage(HttpMethod.Get,server.Origin+"/api/motion"+query)){message.Headers.Add("X-Elts-Token",server.Token);return client.SendAsync(message).Result.Content.ReadAsStringAsync().Result;}};
-                Check(motion("?run=1-2026%2Dx&source=gyro&window=10")=="{\"ok\":true}" && asked=="1-2026-x|gyro|10","Graph requests pass the run, source and time span");
+                Check(motion("?run=1-2026%2Dx&source=gyro&window=10")=="{\"ok\":true}" && asked=="1-2026-x|gyro|10|-1|-1","Graph requests pass the run, source and time span");
+                Check(motion("?run=a&from=100&to=250")=="{\"ok\":true}" && asked=="a|position|0|100|250" && motion("?run=a&from=x")=="{\"ok\":true}" && asked=="a|position|0|-1|-1","Graph requests pass a test's interval; a bad bound is treated as open");
                 Check(motion("?run=bad").Contains("Select a saved recording.") && motion("?run=a&window=abc").Contains("\"ok\":false"),"Graph errors are reported, not thrown");
             }
 

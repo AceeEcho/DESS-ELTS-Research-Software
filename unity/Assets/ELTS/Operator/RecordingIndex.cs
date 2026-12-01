@@ -18,7 +18,7 @@ namespace Elts.Operator
         /// <summary>Metadata is an indexing shortcut. Integrity verification reads the actual bytes.</summary>
         private static string SourceStamp(string directory, out DateTime modifiedUtc)
         {
-            var stamp = new StringBuilder(TaskDataReview.Version).Append('|').Append(TaskDataReview.AnalysisScreenVersion);
+            var stamp = new StringBuilder(TaskDataReview.Version).Append('|').Append(TaskDataReview.AnalysisScreenVersion).Append('|').Append(TaskDataReview.ReviewRevision);
             ParticipantCollection.CheckFile(directory);
             modifiedUtc=DateTime.MinValue;
             // Directory enumeration supplies file attributes, size and time in a

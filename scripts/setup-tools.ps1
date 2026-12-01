@@ -158,23 +158,30 @@ function Test-EltsEditor {
     return $version[0] -eq $Manifest.unity.version
 }
 
-function Get-EltsSetupPaths {
-    param($Manifest, [string]$ToolRoot, [string]$PythonExecutable, [string]$UnityEditor)
-    $result = [ordered]@{ python = $null; dotnet = $null; node = $null; git = $null; unity = $null; unityCli = $null }
+function Get-EltsSetupPythonPath {
+    param($Manifest, [string]$ToolRoot, [string]$PythonExecutable)
     $pythonCandidates = @($PythonExecutable, $env:ELTS_PYTHON, (Get-EltsCommandPath 'python'),
         (Join-Path $ToolRoot "python/$($Manifest.windowsSetup.pythonVersion)/python.exe"))
+    foreach ($candidate in $pythonCandidates) {
+        if (Test-EltsPython $candidate $Manifest) { return $candidate }
+    }
     # Python's traditional installer and the install manager both have a launcher.
     $launcher = Get-EltsCommandPath 'py'
     if ($launcher) {
         try {
             $launched = & $launcher -3 -c 'import sys; print(sys.executable)' 2>$null
-            if ($LASTEXITCODE -eq 0) { $pythonCandidates += $launched }
+            if ($LASTEXITCODE -eq 0 -and (Test-EltsPython $launched $Manifest)) { return $launched }
         } catch { }
     }
-    $pythonCandidates += @(Get-ChildItem -Path "$env:LOCALAPPDATA/Programs/Python/Python*/python.exe" -ErrorAction SilentlyContinue | ForEach-Object FullName)
-    foreach ($candidate in $pythonCandidates) {
-        if (Test-EltsPython $candidate $Manifest) { $result.python = $candidate; break }
+    foreach ($candidate in (Get-ChildItem -Path "$env:LOCALAPPDATA/Programs/Python/Python*/python.exe" -ErrorAction SilentlyContinue)) {
+        if (Test-EltsPython $candidate.FullName $Manifest) { return $candidate.FullName }
     }
+}
+
+function Get-EltsSetupPaths {
+    param($Manifest, [string]$ToolRoot, [string]$PythonExecutable, [string]$UnityEditor)
+    $result = [ordered]@{ python = $null; dotnet = $null; node = $null; git = $null; unity = $null; unityCli = $null }
+    $result.python = Get-EltsSetupPythonPath $Manifest $ToolRoot $PythonExecutable
     foreach ($candidate in @((Get-EltsCommandPath 'dotnet'), (Join-Path $ToolRoot 'dotnet/dotnet.exe'),
             "$env:ProgramFiles/dotnet/dotnet.exe", "$env:USERPROFILE/.dotnet/dotnet.exe")) {
         if (Test-EltsDotnet $candidate $Manifest) { $result.dotnet = $candidate; break }
@@ -240,18 +247,23 @@ function Get-EltsVerifiedDownload {
     return $Destination
 }
 
+function Install-EltsSetupPython {
+    param($Manifest, [string]$ToolRoot, [string]$RetryCommand = 'SETUP-DEV (Dev Only).cmd')
+    $pins = $Manifest.windowsSetup
+    Write-Host "Installing Python $($pins.pythonVersion) for this Windows account..."
+    $name = "python-$($pins.pythonVersion)-amd64.exe"
+    $file = Get-EltsVerifiedDownload "https://www.python.org/ftp/python/$($pins.pythonVersion)/$name" (Join-Path $ToolRoot "downloads/$name") $pins.pythonSha256
+    $destination = Join-Path $ToolRoot "python/$($pins.pythonVersion)"
+    $pythonArgs = @('/quiet', 'InstallAllUsers=0', "TargetDir=$destination", 'PrependPath=0',
+        'Include_launcher=0', 'Include_test=0', 'Include_doc=0', 'Include_tcltk=0', 'Include_pip=1', 'AssociateFiles=0')
+    Invoke-EltsSetupProcess $file $pythonArgs -SuccessCodes @(0,3010) -Activity 'Install Python' -RetryCommand $RetryCommand
+}
+
 function Install-EltsMissingTools {
     param($Paths, $Manifest, [string]$ToolRoot)
     $cache = Join-Path $ToolRoot 'downloads'
     $pins = $Manifest.windowsSetup
-    if (-not $Paths.python) {
-        Write-Host "Installing Python $($pins.pythonVersion) for this Windows account..."
-        $name = "python-$($pins.pythonVersion)-amd64.exe"
-        $file = Get-EltsVerifiedDownload "https://www.python.org/ftp/python/$($pins.pythonVersion)/$name" (Join-Path $cache $name) $pins.pythonSha256
-        $destination = Join-Path $ToolRoot "python/$($pins.pythonVersion)"
-        Invoke-EltsSetupProcess $file @('/quiet', 'InstallAllUsers=0', "TargetDir=$destination", 'PrependPath=0',
-            'Include_launcher=0', 'Include_test=0', 'Include_doc=0', 'Include_tcltk=0', 'Include_pip=1', 'AssociateFiles=0') -SuccessCodes @(0,3010)
-    }
+    if (-not $Paths.python) { Install-EltsSetupPython $Manifest $ToolRoot }
     if (-not $Paths.dotnet) {
         $version = $Manifest.standaloneTests.dotnetSdkVersion
         Write-Host "Installing .NET SDK $version into the ELTS tools folder..."

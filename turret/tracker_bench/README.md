@@ -6,8 +6,11 @@ does not require Unity or the ELTS station application.
 
 1. Close any application that is using the Jetson COM port.
 2. Run [START-ELTS-TRACKER-BENCH.cmd](../../START-ELTS-TRACKER-BENCH.cmd).
-   On the first run, it installs pySerial 3.5 into a private virtual environment
-   and opens the dashboard in your browser. Keep the launcher window open.
+   The launcher finds an existing supported Python installation or downloads
+   the project's checksum-verified Python installer for your Windows account.
+   It installs pySerial 3.5 into a private virtual environment and opens the
+   dashboard in your browser. Keep the launcher window open. The first run
+   needs internet access if Python or pySerial needs installing.
 3. Select **USB serial**, choose the detected Jetson COM port, then select
    **Verify link**. Use **TCP** with a hostname and port if the receiver runs
    over the network.

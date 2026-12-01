@@ -1,17 +1,7 @@
 @echo off
 setlocal
-cd /d "%~dp0"
-set "BENCH_PY=turret\tracker_bench\.venv\Scripts\python.exe"
-if not exist "%BENCH_PY%" (
-    py -3 -m venv turret\tracker_bench\.venv
-    if errorlevel 1 goto failed
-)
-"%BENCH_PY%" -c "import serial; assert serial.VERSION == '3.5'" >nul 2>nul
-if errorlevel 1 (
-    "%BENCH_PY%" -m pip install --disable-pip-version-check --only-binary=:all: pyserial==3.5
-    if errorlevel 1 goto failed
-)
-"%BENCH_PY%" -B -m turret.tracker_bench.bench %*
+set "PSModulePath=%SystemRoot%\System32\WindowsPowerShell\v1.0\Modules;%PSModulePath%"
+"%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File "%~dp0scripts\start-tracker-bench.ps1" %*
 if errorlevel 1 goto failed
 exit /b 0
 

@@ -70,7 +70,7 @@ namespace Elts.Operator
             if (!stream.IsOpen)
             {
                 if (now < headImuRetryAt) return;
-                if (!stream.Open(device, liveReader.ConnectionId))
+                if (!stream.Open(device, liveReader.ConnectionId, HeadImuPaths(device, liveHeadSerial)))
                 {
                     headImuRetryAt = now + HeadImuRetrySeconds;
                     if (!headImuRefusalRecorded)
@@ -81,7 +81,8 @@ namespace Elts.Operator
                     }
                     return;
                 }
-                RecordHeadImuEvent("stream-open", liveHeadSerial, new List<LogField> { LogField.NumberValue("deviceIndex", device) });
+                RecordHeadImuEvent("stream-open", liveHeadSerial, new List<LogField> {
+                    LogField.NumberValue("deviceIndex", device), LogField.String("steamVrPath", Clip(stream.BufferPath)) });
             }
 
             headImuReadings.Clear();
@@ -93,6 +94,23 @@ namespace Elts.Operator
             if (headImuReadings.Count == 0 || clock == null || (liveSettings.headImuOnlyWhileAiming && !LiveAimingPhase)) return;
             var file = HeadImuFileFor(liveHeadSerial);
             file?.Append(readTicks, headImuReadings, headImuReadings.Count);
+        }
+
+        /// <summary>
+        /// Buffer paths to ask SteamVR for, most likely first. OpenVR does not document
+        /// the path: the first three follow the names in the lighthouse driver's files, the
+        /// last is the device-index form, which the station's SteamVR refused.
+        /// </summary>
+        private List<string> HeadImuPaths(uint device, string serial)
+        {
+            var paths = new List<string>();
+            void Add(string path) { if (!paths.Contains(path)) paths.Add(path); }
+            string registered = liveReader!.RegisteredDeviceType(device);
+            if (registered.Length > 0) Add("/devices/" + registered + "/imu");
+            Add("/devices/lighthouse/" + serial + "/imu");
+            Add("/lighthouse/" + serial + "/imu");
+            Add("/proc/" + device + "/imu");
+            return paths;
         }
 
         /// <summary>One file per head tracker per recording; a different head tracker starts its own file.</summary>

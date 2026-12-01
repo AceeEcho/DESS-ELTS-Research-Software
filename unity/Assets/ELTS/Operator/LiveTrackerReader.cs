@@ -130,6 +130,25 @@ namespace Elts.Operator
             return false;
         }
 
+        /// <summary>
+        /// SteamVR's registered type for a device, such as "lighthouse/LHR-XXXXXXXX": the
+        /// driver name and the device's name under it. Empty when SteamVR does not give one.
+        /// </summary>
+        public string RegisteredDeviceType(uint deviceIndex)
+        {
+            if (!Connected) return "";
+            try
+            {
+                var system = OpenVR.System;
+                if (system == null) return "";
+                var text = new StringBuilder(256);
+                var error = ETrackedPropertyError.TrackedProp_Success;
+                system.GetStringTrackedDeviceProperty(deviceIndex, ETrackedDeviceProperty.Prop_RegisteredDeviceType_String, text, 256, ref error);
+                return error == ETrackedPropertyError.TrackedProp_Success ? text.ToString() : "";
+            }
+            catch (Exception) { return ""; }
+        }
+
         private void RefreshSerials(CVRSystem system)
         {
             var text = new StringBuilder(128);

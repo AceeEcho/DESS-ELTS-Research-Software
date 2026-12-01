@@ -32,7 +32,7 @@ data.
 ### Head tracker IMU
 
 `TrackerImuStream` asks SteamVR for the head tracker's raw inertial stream
-through `IVRIOBuffer` path `/proc/{deviceIndex}/imu` (elements of
+through an `IVRIOBuffer` (elements of
 `ImuSample_t`: SteamVR sample time, accelerometer X/Y/Z, gyroscope X/Y/Z,
 off-scale flags). It is read-only and uses `LiveTrackerReader`'s SteamVR
 connection; `ConnectionId` stops a handle from an old connection being reused.
@@ -48,9 +48,16 @@ Values are written exactly as delivered: device IMU axes (not the room frame)
 and SteamVR's units, which OpenVR does not document. `monotonicTicks` is the
 session clock (same as `samples.ndjson`) when the batch was read, shared by every
 row of that batch; `steamVrSampleTimeSeconds` is SteamVR's own time base, which
-is not mapped to the session clock. SteamVR may not offer this stream for VIVE
-Trackers. That has not been checked on the station hardware, nor has the sample
-rate. Settings: `recordHeadImu` and `headImuOnlyWhileAiming` in
+is not mapped to the session clock.
+
+OpenVR does not document the buffer's path, so several are tried in turn:
+`/devices/{registered device type}/imu`, `/devices/lighthouse/{serial}/imu`,
+`/lighthouse/{serial}/imu`, then `/proc/{deviceIndex}/imu`. The station's SteamVR
+refused the last one with `IOBuffer_PathDoesNotExist`; the serial-based forms
+come from names found in the lighthouse driver's files and are not yet confirmed
+to open. The `stream-open` event records the path that worked (`steamVrPath`);
+`stream-unavailable` lists each refusal. SteamVR may not offer this stream for
+VIVE Trackers at all, and the sample rate is unmeasured. Settings: `recordHeadImu` and `headImuOnlyWhileAiming` in
 `live-tracking.json`.
 
 ```text

@@ -626,8 +626,36 @@ namespace Elts.Operator.Tests
                     "A repeated test lost its hit feedback");
                 session.StationAbort();yield return null;
                 yield return WaitForSave(session);
+                // The head IMU export is admitted by the station and reaches its handler. This fixture
+                // has no IMU file (no tracker is read in automated runs), so the handler says so.
+                yield return WaitForData(session);
+                string finished=Path.GetFileName(original);
+                Assert.DoesNotThrow(()=>station.ApplyCommand(new JObject{["action"]="exportSessionImu",["id"]="no-such-session"}),"The head IMU export is an administrator action");
+                yield return WaitForData(session);
+                Assert.That((string)JObject.FromObject(session.CollectionStatus)["error"],Is.EqualTo("Select a saved session."));
+                Assert.That(JObject.Parse(session.HeadMotionJson(finished,"position",0))["ok"].Value<bool>(),Is.True,"Head position graph data is read from the finished recording");
+                Assert.That((string)JObject.Parse(session.HeadMotionJson(finished,"accel",0))["message"],Is.EqualTo("This recording has no head IMU file."));
+                Assert.Throws<IOException>(()=>session.HeadMotionJson("not-a-recording","position",0));
+                // Every action the data handler lists is admitted; one left off the station's list was once refused as unknown.
+                foreach(string action in DevelopmentSessionPanel.CollectionActions)
+                {
+                    yield return WaitForData(session);
+                    string refusal="";
+                    try{station.ApplyCommand(new JObject{["action"]=action,["confirmation"]="",["request"]=""});}
+                    catch(Exception error){refusal=error.Message;}
+                    Assert.That(refusal,Is.Not.EqualTo("Unknown administrator action."),action+" must be admitted by the station");
+                }
+                yield return WaitForData(session);
             }
             finally{UnityEngine.Object.DestroyImmediate(host);}
+        }
+
+        private static IEnumerator WaitForData(DevelopmentSessionPanel session)
+        {
+            // A data action runs in the background; wall-clock test timeout, not session timing.
+            float deadline=Time.realtimeSinceStartup+60;
+            do { yield return null; } while((bool)JObject.FromObject(session.CollectionStatus)["busy"] && Time.realtimeSinceStartup<deadline);
+            Assert.That((bool)JObject.FromObject(session.CollectionStatus)["busy"],Is.False,"The data action did not finish.");
         }
 
         private static IEnumerator WaitForSave(DevelopmentSessionPanel session)

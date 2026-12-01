@@ -38,6 +38,30 @@ namespace Elts.Operator
         public object CollectionState=>new {profiles=collectionProfiles,profile=collectionProfile,rows=collectionRows,
             rowsSession=collectionRowsSession,rowsStream=collectionRowsStream,rowsPage=collectionRowsPage};
 
+        private readonly HeadMotionSeries headMotion=new HeadMotionSeries();
+        /// <summary>
+        /// Graph data for one recording's head movement (see HeadMotionSeries). Called on the
+        /// administrator server's request threads, so it touches only the files of the named
+        /// run folder, which must sit directly inside the collection folder.
+        /// </summary>
+        public string HeadMotionJson(string run,string source,double windowSeconds)
+        {
+            string root=collection?.Root??throw new InvalidOperationException("Data is still loading. Please wait.");
+            Elts.Logging.LoggingRunDirectory.ValidateRunId(run);
+            string directory=Path.GetFullPath(Path.Combine(root,run));
+            if(Path.GetFileName(run)!=run || !String.Equals(Path.GetDirectoryName(directory),root.TrimEnd(Path.DirectorySeparatorChar,Path.AltDirectorySeparatorChar),StringComparison.OrdinalIgnoreCase) ||
+                !File.Exists(Path.Combine(directory,"events.ndjson")))
+                throw new IOException("Select a saved recording.");
+            return headMotion.Json(directory,source,windowSeconds);
+        }
+
+        /// <summary>
+        /// Every data action RunCollectionAction handles. The administrator station admits
+        /// exactly these, so a new action is listed here once, next to its handler.
+        /// </summary>
+        public static readonly string[] CollectionActions={"wipeDataset","removeParticipant","removeRun","refreshData","viewParticipant","viewDataRows",
+            "previewResults","verifyRecording","exportResults","exportSessionRaw","exportSessionImu"};
+
         public void InitializeCollection()
         {
             datasetLease??=new ParticipantDataset(StationDataRoot);
@@ -177,7 +201,7 @@ namespace Elts.Operator
             {
                 // Export progress and errors use the lightweight live status.
                 // Preparing a download leaves the historical payload unchanged.
-                if(action!="previewResults" && action!="exportResults" && action!="exportSessionRaw")collectionRevision++;
+                if(action!="previewResults" && action!="exportResults" && action!="exportSessionRaw" && action!="exportSessionImu")collectionRevision++;
                 removingDataset=false;collectionGate.Release();
             }
         }

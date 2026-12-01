@@ -74,6 +74,11 @@ namespace Elts.Operator
             Origin="http://127.0.0.1:"+((IPEndPoint)listener.LocalEndpoint).Port;
             worker=new Thread(Serve){IsBackground=true,Name="ELTS administrator loopback"};worker.Start();
         }
+        /// <summary>
+        /// Head movement graph data: (run folder name, source, window seconds) to JSON. Called on
+        /// request threads, straight from the files, so graphs refresh without waiting for a Unity frame.
+        /// </summary>
+        public Func<string,string,double,string>? HeadMotion;
         public void PublishState(string json)=>Volatile.Write(ref state,Encoding.UTF8.GetBytes(json));
         public void PublishCollection(string json)=>Volatile.Write(ref collection,Encoding.UTF8.GetBytes(json));
         public void PublishProfiles(string json)=>Volatile.Write(ref profiles,Encoding.UTF8.GetBytes(json));
@@ -174,6 +179,28 @@ namespace Elts.Operator
                 }
                 if(route=="/api/profiles"){Respond(stream,200,"application/json",Volatile.Read(ref profiles));return;}
                 if(route=="/api/data"){Respond(stream,200,"application/json",Volatile.Read(ref collection));return;}
+                if(route=="/api/motion")
+                {
+                    string run="",source="position",window="0";
+                    int query=request[1].IndexOf('?');
+                    if(query>=0)
+                        foreach(string part in request[1].Substring(query+1).Split('&'))
+                        {
+                            int equals=part.IndexOf('=');if(equals<0)continue;
+                            string name=part.Substring(0,equals),value=Uri.UnescapeDataString(part.Substring(equals+1));
+                            if(name=="run")run=value;else if(name=="source")source=value;else if(name=="window")window=value;
+                        }
+                    string motion;
+                    try
+                    {
+                        if(HeadMotion==null || !Double.TryParse(window,System.Globalization.NumberStyles.Float,System.Globalization.CultureInfo.InvariantCulture,out double seconds))
+                            throw new ArgumentException("Graph data is unavailable.");
+                        motion=HeadMotion(run,source,seconds);
+                    }
+                    catch(Exception error) when(error is IOException || error is ArgumentException || error is InvalidOperationException || error is UnauthorizedAccessException)
+                    {motion=Newtonsoft.Json.JsonConvert.SerializeObject(new{ok=false,message=error.Message});}
+                    Respond(stream,200,"application/json",Encoding.UTF8.GetBytes(motion));return;
+                }
                 if(route=="/api/view.jpg")
                 {var image=Volatile.Read(ref picture);Respond(stream,image.Length==0?204:200,"image/jpeg",image);return;}
                 string? file=route=="/"?"index.html":route=="/styles.css"?"styles.css":route=="/app.js"?"app.js":route=="/workflows.js"?"workflows.js":route=="/data-viewer.js"?"data-viewer.js":null;

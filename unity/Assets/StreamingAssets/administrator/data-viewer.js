@@ -82,6 +82,82 @@ window.createDataViewer = ({command, refresh, escapeHtml: esc, token}) => {
     catch (error) { clientError = error.message; $('dataError').textContent = clientError; $('dataError').hidden = false; }
     finally { requestBusy = false; }
   }
+  // ---- Head movement graphs: X, Y and Z against time, drawn from the recording's own files.
+  // The server reduces each file to at most 600 time columns of minimum, maximum and mean;
+  // the band is the minimum-to-maximum range in a column and the line is its mean.
+  const motionSources = {
+    position: {label:'Head position', unit:'m', note:'Tracked head position in the room: X to the right, Y up, Z forward, in metres.'},
+    accel: {label:'Head IMU · accelerometer', unit:'', note:"Head tracker accelerometer on the tracker's own axes, in SteamVR's units (OpenVR does not document them)."},
+    gyro: {label:'Head IMU · gyroscope', unit:'', note:"Head tracker gyroscope on the tracker's own axes, in SteamVR's units (OpenVR does not document them)."}
+  };
+  const motionWindows = [[0,'Whole recording'],[300,'Last 5 minutes'],[60,'Last 60 seconds'],[10,'Last 10 seconds']];
+  const motionColors = {x:'var(--accent-text)', y:'var(--green)', z:'var(--amber)'};
+  /** While the selected recording is being written its graphs are re-read this often (ms). Each read only parses new rows. */
+  const motionRefreshMs = 250;
+  let motionOpen = false, motionSource = 'position', motionWindow = 0, motionBusy = false, motionMessage = '';
+  let motionData = null, motionDataKey = '', motionLoadedKey = '', motionLoadedWhileActive = false;
+  const motionRun = () => (currentRecord()?.directory || '').split(/[\\/]/).pop();
+  const motionKey = () => [motionRun(), motionSource, motionWindow].join('|');
+  const motionActive = () => { const record = currentRecord(); return !!record?.directory && record.directory === state?.data?.activeDirectory; };
+  const motionSection = () => `<details id="headMotion" ${motionOpen ? 'open' : ''}><summary>Head movement graphs</summary><div class="data-actions"><label for="motionSource">Show</label><select id="motionSource">${Object.entries(motionSources).map(([key, item]) => `<option value="${key}" ${key === motionSource ? 'selected' : ''}>${esc(item.label)}</option>`).join('')}</select><label for="motionWindow">Time span</label><select id="motionWindow">${motionWindows.map(([seconds, label]) => `<option value="${seconds}" ${seconds === motionWindow ? 'selected' : ''}>${esc(label)}</option>`).join('')}</select></div><p id="motionStatus" class="subtle" role="status"></p><div id="motionPlots"></div></details>`;
+  const tidy = value => String(parseFloat(value.toPrecision(4)));
+  // Bin edges can put the first label a few milliseconds before zero; show that as 0.
+  const seconds = value => number(Math.abs(value) < 0.05 ? 0 : value, 1) + ' s';
+  function motionPlot(axis, data, source) {
+    const t = data.t, series = data[axis], W = 800, H = 166, L = 70, R = 12, T = 30, B = 24;
+    let low = Math.min(...series.min), high = Math.max(...series.max);
+    const pad = high > low ? (high - low) * 0.06 : Math.abs(high) * 0.01 || 0.01;
+    low -= pad; high += pad;
+    const t0 = data.startSeconds, t1 = data.endSeconds > t0 ? data.endSeconds : t0 + 1;
+    const x = value => L + (value - t0) / (t1 - t0) * (W - L - R), y = value => T + (high - value) / (high - low) * (H - T - B);
+    const point = (time, value) => x(time).toFixed(1) + ' ' + y(value).toFixed(1);
+    // Break the line wherever there is no data (an untracked head, or IMU rows saved only while aiming).
+    const gap = Math.max(data.columnSeconds * 2.5, 0.2), runs = [];
+    for (let i = 0; i < t.length; i++) { if (i === 0 || t[i] - t[i - 1] > gap) runs.push([]); runs[runs.length - 1].push(i); }
+    const color = motionColors[axis];
+    const paths = runs.map(run => {
+      if (run.length === 1) { const i = run[0]; return `<path d="M${(x(t[i]) - 1).toFixed(1)} ${y(series.mean[i]).toFixed(1)}h2" stroke="${color}" stroke-width="2" fill="none"/>`; }
+      const band = 'M' + run.map(i => point(t[i], series.max[i])).join('L') + 'L' + [...run].reverse().map(i => point(t[i], series.min[i])).join('L') + 'Z';
+      return `<path d="${band}" fill="${color}" opacity="0.25"/><path d="M${run.map(i => point(t[i], series.mean[i])).join('L')}" stroke="${color}" stroke-width="1.5" fill="none"/>`;
+    }).join('');
+
+    return `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(source.label)} ${axis.toUpperCase()} against time"><path d="M${L} ${T}V${H - B}H${W - R}" stroke="var(--line2)" fill="none"/><text x="4" y="16" style="font-size:15px;fill:${color}">${axis.toUpperCase()}${esc(source.unit ? ' (' + source.unit + ')' : '')}</text><text x="${L - 6}" y="${T + 4}" text-anchor="end">${tidy(high)}</text><text x="${L - 6}" y="${H - B}" text-anchor="end">${tidy(low)}</text>${paths}<text x="${L}" y="${H - 6}">${seconds(t0)}</text><text x="${(L + W - R) / 2}" y="${H - 6}" text-anchor="middle">${seconds((t0 + t1) / 2)}</text><text x="${W - R}" y="${H - 6}" text-anchor="end">${seconds(t1)}</text></svg>`;
+  }
+  function renderMotion() {
+    if (!$('headMotion')) return;
+    const source = motionSources[motionSource], current = motionData && motionDataKey === motionKey() ? motionData : null;
+    let status = motionMessage, plots = '';
+    if (!motionMessage && !current) status = motionOpen ? 'Loading…' : '';
+    if (current) {
+      if (!current.t.length) status = `${current.file} has no rows to draw yet.`;
+      else {
+        status = `${source.label} · ${current.file} · ${number(current.samples, 0)} samples · time is seconds since the recording's first tracking sample · ${motionActive() ? 'updating live' : 'recording finished'}. ${source.note}${current.skippedRows ? ` ${number(current.skippedRows, 0)} rows with non-numeric values are not drawn.` : ''} Line: mean; band: lowest to highest value in each ${tidy(current.columnSeconds)} s step.`;
+        plots = `<div class="rate-chart">${['x','y','z'].map(axis => motionPlot(axis, current, source)).join('')}</div>`;
+      }
+    }
+    $('motionStatus').textContent = status;
+    html('motionPlots', plots);
+  }
+  async function loadMotion() {
+    if (motionBusy || !visible || !motionOpen || !session) return;
+    const run = motionRun(), key = motionKey(), active = motionActive();
+    if (!run) return;
+    // A finished recording is read once more after its last live read, then left alone.
+    if (key === motionLoadedKey && !active && !motionLoadedWhileActive) return;
+    motionBusy = true;
+    try {
+      const response = await fetch(`/api/motion?run=${encodeURIComponent(run)}&source=${encodeURIComponent(motionSource)}&window=${motionWindow}`, {headers:{'X-Elts-Token':token}, cache:'no-store'});
+      if (!response.ok) throw new Error('the station answered ' + response.status);
+      const result = await response.json();
+      if (key !== motionKey()) return;
+      if (result.ok) { motionData = result; motionDataKey = key; motionMessage = ''; }
+      else { motionData = null; motionMessage = result.message || 'Graph data is unavailable.'; }
+      motionLoadedKey = key; motionLoadedWhileActive = active;
+    } catch (error) {
+      if (key === motionKey()) { motionMessage = 'Graph data could not be loaded: ' + error.message; motionLoadedKey = key; motionLoadedWhileActive = active; }
+    } finally { motionBusy = false; renderMotion(); }
+  }
+  setInterval(loadMotion, motionRefreshMs);
   $('recordingsButton').addEventListener('click', () => {
     visible = !visible; $('dataWorkspace').hidden = !visible; $('workspace').hidden = visible;
     $('recordingsButton').textContent = visible ? 'Test administration' : 'Data';
@@ -150,7 +226,15 @@ window.createDataViewer = ({command, refresh, escapeHtml: esc, token}) => {
     if (event.target.id === 'dataSession') {session = event.target.value; taskId = ''; page = 0; if (stream.endsWith('.csv')) stream = 'events.ndjson'; detailPage = 0; profileSignature = ''; rowsSignature = ''; render(state);}
     if (event.target.id === 'shotOutcome') {outcome = event.target.value; detailPage = 0; renderTasks(currentReview());}
     if (event.target.id === 'dataStream') {stream = event.target.value; page = 0; loadRows();}
+    if (event.target.id === 'motionSource') {motionSource = event.target.value; motionMessage = ''; renderMotion(); loadMotion();}
+    if (event.target.id === 'motionWindow') {motionWindow = Number(event.target.value); motionMessage = ''; renderMotion(); loadMotion();}
   });
+  // toggle does not bubble, so listen while it is captured on the way down.
+  $('dataProfile').addEventListener('toggle', event => {
+    if (event.target.id !== 'headMotion') return;
+    motionOpen = event.target.open; motionLoadedKey = ''; motionMessage = '';
+    renderMotion(); loadMotion();
+  }, true);
   $('dataProfile').addEventListener('input', event => {
     if (event.target.id === 'chartTime') inspectChart(Number(event.target.value));
   });
@@ -393,7 +477,7 @@ window.createDataViewer = ({command, refresh, escapeHtml: esc, token}) => {
       profileSignature = signature; rowsSignature = '';
       renderedReviewText = reviewText;
       const review = reviewOf(record);
-      html('dataProfile', `<div class="data-heading"><div><h2>${esc(profile.participant.code)}</h2></div><div class="data-actions"><button id="dataRemoveParticipant" class="danger-btn">Remove participant data</button></div></div><label for="dataSession">Visit and recording</label><select id="dataSession">${sessionOptions(sessions, data.activeDirectory, data.closedPendingDirectory)}</select><div class="data-actions"><button id="downloadReview" class="ghost-btn">Review CSV</button><button id="dataVerify" class="ghost-btn">Verify checksums</button><button id="dataExportRaw" class="ghost-btn" data-recovery="${record?.finalized !== '1'}">${record?.finalized === '1' ? 'Raw archive' : 'Recovery copy'}</button><button id="dataExportImu" class="ghost-btn" title="Head tracker accelerometer and gyroscope samples as CSV">Head IMU CSV</button><button id="dataRemoveRun" class="danger-btn">Remove selected run</button></div><p class="subtle">Development recording · Study score unavailable. File checksums: ${esc(record?.integrityStatus || 'Unchecked')}${record?.integrityCheckedUtc ? ` · ${esc(date(record.integrityCheckedUtc))}` : ''}.${review.lastCheckpoint ? ` Last checkpoint · ${esc(review.lastCheckpoint.condition)} · ${esc(date(review.lastCheckpoint.savedUtc))}.` : ''}</p>${imuSummary(review) ? `<p class="subtle">${esc(imuSummary(review))}</p>` : ''}${analysisSummary(record)}<section id="taskExplorer" aria-label="Task results"></section><h3>Session notes</h3><ul class="data-notes">${(review.notes || []).map(note => note.text).filter(Boolean).map(text => `<li>${esc(noteLabel(text))}</li>`).join('') || '<li>No session notes.</li>'}</ul><details><summary>Explore original records</summary><p>Only complete records are shown.</p><label for="dataStream">Record stream</label><select id="dataStream">${['events.ndjson','samples.ndjson','targets.ndjson','session-summary.json',...imuFiles(review).map(item => item.file)].map(s => `<option ${s === stream ? 'selected' : ''}>${esc(s)}</option>`).join('')}</select><button id="dataLoadRows" class="ghost-btn">Load records</button><pre id="dataRawRows">Choose Load records.</pre><div class="data-actions"><button id="dataPrevious" class="ghost-btn" disabled>Previous</button><span id="dataPage">Page 1</span><button id="dataNext" class="ghost-btn" disabled>Next</button></div></details>`);
+      html('dataProfile', `<div class="data-heading"><div><h2>${esc(profile.participant.code)}</h2></div><div class="data-actions"><button id="dataRemoveParticipant" class="danger-btn">Remove participant data</button></div></div><label for="dataSession">Visit and recording</label><select id="dataSession">${sessionOptions(sessions, data.activeDirectory, data.closedPendingDirectory)}</select><div class="data-actions"><button id="downloadReview" class="ghost-btn">Review CSV</button><button id="dataVerify" class="ghost-btn">Verify checksums</button><button id="dataExportRaw" class="ghost-btn" data-recovery="${record?.finalized !== '1'}">${record?.finalized === '1' ? 'Raw archive' : 'Recovery copy'}</button><button id="dataExportImu" class="ghost-btn" title="Head tracker accelerometer and gyroscope samples as CSV">Head IMU CSV</button><button id="dataRemoveRun" class="danger-btn">Remove selected run</button></div><p class="subtle">Development recording · Study score unavailable. File checksums: ${esc(record?.integrityStatus || 'Unchecked')}${record?.integrityCheckedUtc ? ` · ${esc(date(record.integrityCheckedUtc))}` : ''}.${review.lastCheckpoint ? ` Last checkpoint · ${esc(review.lastCheckpoint.condition)} · ${esc(date(review.lastCheckpoint.savedUtc))}.` : ''}</p>${imuSummary(review) ? `<p class="subtle">${esc(imuSummary(review))}</p>` : ''}${analysisSummary(record)}<section id="taskExplorer" aria-label="Task results"></section><h3>Session notes</h3><ul class="data-notes">${(review.notes || []).map(note => note.text).filter(Boolean).map(text => `<li>${esc(noteLabel(text))}</li>`).join('') || '<li>No session notes.</li>'}</ul>${motionSection()}<details><summary>Explore original records</summary><p>Only complete records are shown.</p><label for="dataStream">Record stream</label><select id="dataStream">${['events.ndjson','samples.ndjson','targets.ndjson','session-summary.json',...imuFiles(review).map(item => item.file)].map(s => `<option ${s === stream ? 'selected' : ''}>${esc(s)}</option>`).join('')}</select><button id="dataLoadRows" class="ghost-btn">Load records</button><pre id="dataRawRows">Choose Load records.</pre><div class="data-actions"><button id="dataPrevious" class="ghost-btn" disabled>Previous</button><span id="dataPage">Page 1</span><button id="dataNext" class="ghost-btn" disabled>Next</button></div></details>`);
     }
     renderTasks(currentReview());
     $('dataRemoveParticipant').disabled = data.busy || requestBusy;
@@ -414,6 +498,7 @@ window.createDataViewer = ({command, refresh, escapeHtml: esc, token}) => {
       $('dataNext').disabled = data.busy || loadedRows.length < 50;
       $('dataPage').textContent = `Page ${page + 1}`;
     }
+    renderMotion();
   }
   return {render};
 };

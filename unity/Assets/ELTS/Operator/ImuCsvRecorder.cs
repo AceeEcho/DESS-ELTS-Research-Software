@@ -79,8 +79,11 @@ namespace Elts.Operator
     internal sealed class ImuCsvRecorder : IDisposable
     {
         public const string Header = "monotonicTicks,steamVrSampleTimeSeconds,accelX,accelY,accelZ,gyroX,gyroY,gyroZ,offScaleFlags";
-        /// <summary>Unflushed data is pushed to the OS at least this often.</summary>
-        private static readonly TimeSpan FlushInterval = TimeSpan.FromSeconds(1);
+        /// <summary>
+        /// Unflushed rows are pushed to the OS at least this often, so a reader of the growing
+        /// file (the live graphs, or a copy taken mid-recording) is at most about this far behind.
+        /// </summary>
+        private static readonly TimeSpan FlushInterval = TimeSpan.FromMilliseconds(100);
 
         private readonly BlockingCollection<string> chunks;
         private readonly FileStream stream;
@@ -173,7 +176,7 @@ namespace Elts.Operator
             {
                 while (!chunks.IsCompleted)
                 {
-                    if (chunks.TryTake(out string? chunk, 250)) writer.Write(chunk);
+                    if (chunks.TryTake(out string? chunk, 50)) writer.Write(chunk);
                     if (sinceFlush.Elapsed >= FlushInterval) { writer.Flush(); sinceFlush.Restart(); }
                 }
             }

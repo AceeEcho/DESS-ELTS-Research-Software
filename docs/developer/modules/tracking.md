@@ -37,7 +37,9 @@ through an `IVRIOBuffer` (elements of
 off-scale flags). It is read-only and uses `LiveTrackerReader`'s SteamVR
 connection; `ConnectionId` stops a handle from an old connection being reused.
 `DevelopmentHeadImu.cs` drains it every frame and `ImuCsvRecorder` writes it to
-`head-imu-{serial}.csv` in the run folder, on a background thread. The rows never
+`head-imu-{serial}.csv` in the run folder, on a background thread that pushes
+rows to the file ten times a second. Every sample SteamVR delivers is written;
+nothing is thinned. The rows never
 enter `samples.ndjson` or `events.ndjson`; only a few `HeadImuRecording` events
 mark the stream opening or being refused and each file starting and closing
 (with its counts and the largest gap in SteamVR sample time). The file is closed

@@ -135,6 +135,7 @@ namespace Elts.Operator
             if (Array.IndexOf(Environment.GetCommandLineArgs(), "-eltsMeasureStation") >= 0)
                 performance = new StationPerformance();
             server=new AdministratorServer(Path.Combine(Application.streamingAssetsPath,"administrator"));
+            server.HeadMotion=session.HeadMotionJson;
             // A local discovery file lets test tools locate this instance without
             // hardcoding ports. Its capability is rotated on each launch.
             if (Array.IndexOf(Environment.GetCommandLineArgs(), "-eltsTestDiscovery") >= 0)
@@ -249,7 +250,12 @@ namespace Elts.Operator
             var inventory = calibrationInventory;
             calibrationScan=Task.Run(()=>inventory.Scan(directory, rig));
         }
-        private static bool IsDataAction(string action)=>new[]{"removeParticipant","removeRun","refreshData","viewParticipant","viewDataRows","previewResults","verifyRecording","exportResults","exportSessionRaw","openDataFolder"}.Contains(action);
+        /// <summary>
+        /// Data actions do not belong to the current participant, so they skip the run check.
+        /// Wiping the dataset is the exception: it must name the session it was reviewed against.
+        /// </summary>
+        private static bool IsDataAction(string action)=>action=="openDataFolder" ||
+            (action!="wipeDataset" && DevelopmentSessionPanel.CollectionActions.Contains(action));
         public void ApplyCommand(JObject command)
         {
             string action=(string?)command["action"]??"";
@@ -291,8 +297,6 @@ namespace Elts.Operator
                 case "generateCalibration":case "redoCalibration":case "acceptCalibration":
                 case "startPractice":case "restartPractice":case "finishPractice":
                     session.StationPreparationAction(action);CancelClick();break;
-                case "wipeDataset":case "removeParticipant":case "removeRun":case "refreshData":case "viewParticipant":case "viewDataRows":case "previewResults":case "verifyRecording":case "exportResults":case "exportSessionRaw":
-                    session.CollectionAction(command);break;
                 case "openDataFolder":session.StationOpenDataFolder();break;
                 case "next": session.StationNext();CancelClick();break;
                 case "abort": session.StationAbort();CancelClick();break;
@@ -312,7 +316,9 @@ namespace Elts.Operator
                 case "liveRig":case "liveZero":case "liveCheck":case "liveCapture":case "liveAccept":
                 case "liveUndo":case "liveCancel":case "liveMarker":case "liveInput":
                     session.StationLiveAction(action);CancelClick();break;
-                default:throw new ArgumentException("Unknown administrator action.");
+                default:
+                    if(!DevelopmentSessionPanel.CollectionActions.Contains(action))throw new ArgumentException("Unknown administrator action.");
+                    session.CollectionAction(command);break;
             }
             session.SynchronizeTutorial();
         }

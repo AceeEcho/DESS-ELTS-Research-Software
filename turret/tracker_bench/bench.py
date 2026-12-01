@@ -20,6 +20,8 @@ from turret.elts_listener import FrameReader, json_bytes, reject_constant, uniqu
 JETSON_USB_ID = (0x0955, 0x7020)
 IO_POLL_SECONDS = 0.020
 ACK_SECONDS = 0.100
+HEARTBEAT_SECONDS = 0.250  # Matches the station's TrackerSender interval.
+TEST_DURATION_SECONDS = 10
 MAX_REQUEST_BYTES = 2048
 WEB_ROOT = Path(__file__).with_name("web")
 
@@ -119,23 +121,25 @@ class TrackerExchange:
                 command["condition"] = condition
             self.last_command = command
         command = self.last_command
-        started = time.monotonic()
-        self.send(json_bytes(command) + b"\n")
-        self.record("TX", kind, command)
-        while time.monotonic() - started < ACK_SECONDS:
-            for raw in self.frames.read(self.read()):
-                elapsed = (time.monotonic() - started) * 1000
-                reply = self.parse_reply(raw)
-                result = self.match_reply(kind, reply) if elapsed < ACK_SECONDS * 1000 else None
-                self.record("RX", result or "Ignored reply",
-                            reply if reply is not None else self.display_raw(raw), round(elapsed, 1))
-                if result == "Rejected":
-                    raise ReceiverRejected(kind, reply["code"])
-                if result == "Verified ACK":
-                    if kind == "HELLO":
-                        self.epoch = reply["epoch"]
-                    return
-        raise BenchError(f"{kind} did not receive a matching ACK within {ACK_SECONDS * 1000:.0f} ms.")
+        frame = json_bytes(command) + b"\n"
+        for attempt in range(2):
+            started = time.monotonic()
+            self.send(frame)
+            self.record("TX", kind if attempt == 0 else f"{kind} retry", command)
+            while time.monotonic() - started < ACK_SECONDS:
+                for raw in self.frames.read(self.read()):
+                    elapsed = (time.monotonic() - started) * 1000
+                    reply = self.parse_reply(raw)
+                    result = self.match_reply(kind, reply) if elapsed < ACK_SECONDS * 1000 else None
+                    self.record("RX", result or "Ignored reply",
+                                reply if reply is not None else self.display_raw(raw), round(elapsed, 1))
+                    if result == "Rejected":
+                        raise ReceiverRejected(kind, reply["code"])
+                    if result == "Verified ACK":
+                        if kind == "HELLO":
+                            self.epoch = reply["epoch"]
+                        return
+        raise BenchError(f"{kind} did not receive a matching ACK after two attempts.")
 
     @staticmethod
     def parse_reply(raw):
@@ -169,7 +173,7 @@ class TrackerExchange:
 
 
 class Bench:
-    def __init__(self):
+    def __init__(self, duration_seconds=TEST_DURATION_SECONDS):
         self.lock = threading.RLock()
         self.connection = ExitStack()
         self.io = None
@@ -179,11 +183,14 @@ class Bench:
         self.phase = "ready"
         self.message = "Choose the Jetson connection and connect."
         self.endpoint = None
+        self.duration_seconds = duration_seconds
+        self.run_cancel = None
 
     def status(self):
         with self.lock:
             return {"phase": self.phase, "message": self.message, "endpoint": self.endpoint,
-                    "session": self.session, "events": list(self.events)}
+                    "session": self.session, "durationSeconds": self.duration_seconds,
+                    "running": self.run_cancel is not None, "events": list(self.events)}
 
     def record(self, direction, label, frame, elapsed=None):
         with self.lock:
@@ -203,18 +210,80 @@ class Bench:
             self.events.clear()
             self.endpoint = settings
             self.phase = "ready"
-            self.message = "Connection open. Type a command and press Enter."
+            self.message = "Connection open. Start a test when ready."
 
     def disconnect(self):
         with self.lock:
+            if self.run_cancel is not None:
+                self.stop_test()
+                if self.phase == "failed":
+                    self.close_link()
+                    return
             self.close_link()
             self.phase = "ready"
             self.message = "Connection closed."
 
     def close_link(self):
+        self.cancel_test()
         self.io = self.endpoint = self.exchange = None
         self.session = "idle"
         self.connection.close()
+
+    def cancel_test(self):
+        if self.run_cancel is not None:
+            self.run_cancel.set()
+            self.run_cancel = None
+
+    def start_test(self, data):
+        if not isinstance(data, dict):
+            raise ValueError("Choose a WE condition.")
+        with self.lock:
+            if self.run_cancel is not None:
+                raise BenchError("The test is already running.")
+            started = time.monotonic()
+            self.send_command({**data, "command": "START"})
+            if self.phase != "passed":
+                # An unacknowledged START may have reached the receiver.
+                if self.exchange and self.exchange.last_command["type"] == "START":
+                    self.stop_after_failure(self.message)
+                return
+            cancel = self.run_cancel = threading.Event()
+            self.phase = "running"
+            self.message = "Receiver reports ACTIVE. Sending heartbeats."
+            threading.Thread(target=self.maintain_test, args=(cancel, started), daemon=True).start()
+
+    def maintain_test(self, cancel, started):
+        deadline = started + self.duration_seconds
+        due = started + HEARTBEAT_SECONDS
+        while not cancel.wait(max(0, min(due, deadline) - time.monotonic())):
+            with self.lock:
+                if self.run_cancel is not cancel:
+                    return
+                now = time.monotonic()
+                if now >= deadline:
+                    self.stop_test()
+                    return
+                try:
+                    self.exchange.command("HEARTBEAT")
+                except OSError as error:
+                    self.close_link()
+                    self.phase = "failed"
+                    self.message = f"Connection lost during the test. {error}"
+                    return
+                except BenchError as error:
+                    self.stop_after_failure(str(error))
+                    return
+                due = now + HEARTBEAT_SECONDS
+
+    def stop_after_failure(self, message):
+        self.stop_test()
+        self.message = f"{message} {self.message}"
+        self.phase = "failed"
+
+    def stop_test(self):
+        with self.lock:
+            self.cancel_test()
+            self.send_command({"command": "STOP"})
 
     def send_command(self, data):
         if not isinstance(data, dict) or data.get("command") not in ("HELLO", "START", "HEARTBEAT", "STOP"):
@@ -326,8 +395,10 @@ class DashboardHandler(BaseHTTPRequestHandler):
             data = json.loads(self.rfile.read(size))
             if self.path == "/api/connect":
                 self.server.bench.connect(settings_for(data))
-            elif self.path == "/api/command":
-                self.server.bench.send_command(data)
+            elif self.path == "/api/start":
+                self.server.bench.start_test(data)
+            elif self.path == "/api/stop":
+                self.server.bench.stop_test()
             elif self.path == "/api/disconnect":
                 self.server.bench.disconnect()
             else:

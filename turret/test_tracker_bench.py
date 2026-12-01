@@ -26,7 +26,7 @@ class BenchChecks(unittest.TestCase):
                              "cmd": "HELLO", "state": "IDLE"}.items():
             self.assertIsNone(exchange.match_reply("START", dict(valid, **{field: wrong})))
 
-    def test_typed_start_refreshes_an_expired_grant_and_stop_confirms_idle(self):
+    def test_start_refreshes_an_expired_grant_and_stop_confirms_idle(self):
         with socket.create_server(("127.0.0.1", 0)) as listener:
             listener.settimeout(3)
             bench = Bench()
@@ -72,6 +72,49 @@ class BenchChecks(unittest.TestCase):
                 bench.disconnect()
                 worker.join(timeout=2)
             self.assertFalse(worker.is_alive())
+
+    def test_test_run_stays_active_and_stops_at_button_or_deadline(self):
+        for automatic in (False, True):
+            with self.subTest(automatic=automatic), socket.create_server(("127.0.0.1", 0)) as listener:
+                listener.settimeout(3)
+                bench = Bench(duration_seconds=1.5 if automatic else 3)
+                receiver_states = []
+                receiver = TrackerReceiver(receiver_states.append)
+
+                def receive():
+                    client, _ = listener.accept()
+                    with client:
+                        handle_client(client, receiver, lambda _: None)
+
+                worker = threading.Thread(target=receive, daemon=True)
+                worker.start()
+                bench.connect(settings_for({"transport": "tcp", "host": "127.0.0.1",
+                                            "port": listener.getsockname()[1]}))
+                try:
+                    bench.start_test({"condition": "WE_FT", "outputsIsolated": True})
+                    self.assertTrue(bench.status()["running"])
+                    time.sleep(1.1)
+                    self.assertTrue(bench.status()["running"], bench.status()["message"])
+                    if not automatic:
+                        bench.stop_test()
+                    deadline = time.monotonic() + 2
+                    while bench.status()["running"] and time.monotonic() < deadline:
+                        time.sleep(.01)
+                    result = bench.status()
+                    self.assertEqual(result["phase"], "passed", result["message"])
+                    self.assertEqual(result["session"], "idle")
+                    acked = [event["frame"]["cmd"] for event in result["events"] if event["label"] == "Verified ACK"]
+                    self.assertEqual(acked[:2], ["HELLO", "START"])
+                    self.assertGreaterEqual(acked.count("HEARTBEAT"), 4)
+                    self.assertEqual(acked[-1], "STOP")
+                    self.assertEqual([event["state"] for event in receiver_states], ["ACTIVE", "IDLE"])
+                    self.assertEqual(receiver_states[-1]["reason"], "stop")
+                    time.sleep(.3)
+                    self.assertEqual(bench.status()["events"], result["events"])
+                finally:
+                    bench.disconnect()
+                    worker.join(timeout=2)
+                self.assertFalse(worker.is_alive())
 
 
 if __name__ == "__main__":

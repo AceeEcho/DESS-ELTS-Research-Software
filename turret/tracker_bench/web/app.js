@@ -7,9 +7,7 @@ const tcpHost = byId("tcp-host");
 const tcpPort = byId("tcp-port");
 const isolated = byId("isolated");
 const trace = byId("trace");
-const commandInput = byId("command");
-const commands = new Set(["hello", "start", "heartbeat", "stop"]);
-let current = { phase: "ready", endpoint: null, events: [] };
+let current = { phase: "ready", endpoint: null, running: false, events: [] };
 let traceKey = "";
 let submitting = false;
 let polling = false;
@@ -41,8 +39,10 @@ function updateControls() {
   byId("connection-fields").disabled = connected || submitting;
   byId("connect").disabled = connected || submitting || !endpointReady;
   byId("disconnect").disabled = !connected || submitting;
-  commandInput.disabled = !connected;
-  commandInput.readOnly = submitting;
+  byId("start").disabled = !connected || submitting || current.running || !isolated.checked;
+  byId("stop").disabled = !connected || submitting || (!current.running && current.session !== "uncertain");
+  byId("condition").disabled = current.running || submitting;
+  isolated.disabled = current.running || submitting;
   byId("download").disabled = current.events.length === 0;
 }
 
@@ -103,9 +103,11 @@ function render(status) {
   const phase = byId("phase");
   if (phase.dataset.phase !== status.phase) {
     phase.dataset.phase = status.phase;
-    phase.textContent = { ready: "Ready", passed: "Verified", failed: "Failed" }[status.phase];
+    phase.textContent = { ready: "Ready", passed: "Verified", failed: "Failed", running: "Running" }[status.phase];
   }
   if (byId("message").textContent !== status.message) byId("message").textContent = status.message;
+  byId("test-note").textContent = "Start runs a " + status.durationSeconds +
+    "-second test with automatic heartbeats. Stop ends it early.";
   byId("sent").textContent = status.events.filter((event) => event.direction === "TX").length;
   byId("acked").textContent = status.events.filter((event) => event.label === "Verified ACK").length;
   byId("empty").hidden = status.events.length > 0;
@@ -132,7 +134,7 @@ async function submit(path, body) {
   }
 }
 
-async function connect() {
+function connect() {
   const body = { transport: transport.value };
   if (body.transport === "usb") {
     body.port = usbPort.value;
@@ -140,20 +142,7 @@ async function connect() {
     body.host = tcpHost.value.trim();
     body.port = Number(tcpPort.value);
   }
-  await submit("/api/connect", body);
-  if (!commandInput.disabled) commandInput.focus();
-}
-
-async function send() {
-  if (submitting || commandInput.disabled) return;
-  const command = commandInput.value.trim().toLowerCase();
-  if (!commands.has(command)) {
-    showError("Type start, heartbeat, stop, or hello.");
-    return;
-  }
-  await submit("/api/command", { command: command.toUpperCase(), condition: byId("condition").value,
-    outputsIsolated: isolated.checked });
-  commandInput.select();
+  submit("/api/connect", body);
 }
 
 async function poll() {
@@ -175,12 +164,10 @@ for (const field of [transport, usbPort, tcpHost, tcpPort, isolated]) field.addE
 byId("refresh").addEventListener("click", refreshPorts);
 byId("connect").addEventListener("click", connect);
 byId("disconnect").addEventListener("click", () => submit("/api/disconnect", {}));
-commandInput.addEventListener("keydown", (event) => {
-  if (event.key === "Enter" && !event.repeat && !event.isComposing) {
-    event.preventDefault();
-    send();
-  }
-});
+byId("start").addEventListener("click", () => submit("/api/start", {
+  condition: byId("condition").value, outputsIsolated: isolated.checked
+}));
+byId("stop").addEventListener("click", () => submit("/api/stop", {}));
 byId("download").addEventListener("click", () => {
   const url = URL.createObjectURL(new Blob([JSON.stringify(current, null, 2) + "\n"], { type: "application/json" }));
   const link = document.createElement("a");

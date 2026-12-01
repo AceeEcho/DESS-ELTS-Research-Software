@@ -13,9 +13,8 @@ does not require Unity or the ELTS station application.
    needs internet access if Python or pySerial needs installing.
 3. Select **USB serial** and choose the detected Jetson COM port, or select
    **TCP** and enter the receiver's hostname and port. Select **Connect**.
-4. Type `start`, `heartbeat`, `stop`, or `hello` in **Command** and press
-   **Enter**. Choose a WE condition and isolate the apparatus outputs before
-   sending `start`.
+4. Choose a WE condition and confirm the apparatus outputs are isolated.
+   Click **Start** to run the test or **Stop** to end it early.
 
 The connection goes directly to the selected receiver. The Jetson must be
 running a Tracker v1 receiver on that connection. The bench does not start a
@@ -23,15 +22,13 @@ simulator or install a receiver.
 
 | Action | Exchange | Result |
 | --- | --- | --- |
-| `hello` | `HELLO` | Checks for an `IDLE` ACK with a new run and epoch. |
-| `start` | `HELLO`, then `START` | Requests a fresh grant and sends the selected WE condition immediately. |
-| `heartbeat` | `HEARTBEAT` | Sends one heartbeat. The receiver checks whether the run is active. |
-| `stop` | `STOP` | Checks for `IDLE`. If the receiver reports `STALE`, the bench requests a fresh grant and sends STOP again to confirm IDLE. |
+| Start | `HELLO`, `START`, then `HEARTBEAT` | Opens a fresh run for the selected condition and sends a heartbeat every 250 ms, matching the station. |
+| Stop | `STOP` | Ends the test and checks for `IDLE`. |
 | Save JSON | None | Downloads the command and reply trace, including measured reply times on this PC. |
 
-The bench handles the HELLO-to-START window for you. The Jetson still applies
-its own heartbeat lease. Once it expires, `heartbeat` can return `STALE`.
-Connect and Disconnect only open and close the connection.
+The bench sends STOP automatically after 10 seconds. Disconnect also ends
+an active test. An exchange failure ends heartbeat renewal, and the Jetson
+still applies its own lease. The wire trace shows each command and reply.
 
 A verified ACK has a matching command, run ID, sequence, epoch, and expected
 state. An ACK verifies the message exchange. Physical output and timing require
